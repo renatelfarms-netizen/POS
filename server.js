@@ -276,6 +276,10 @@ async function shopMain(fresh) {
   shopCache = { at: Date.now(), doc };
   return doc;
 }
+// The owner can pause a staff member (Staff → ⏸ Pause): no login, no password reset, and any open session stops
+// working within seconds. An owner is never paused, so the shop can't be shut out by mistake.
+const isPaused = (s) => !!(s && s.paused && s.role !== 'owner');
+const PAUSED_MSG = (s) => s.name + '’s account is paused by the owner. Speak to the owner to have it resumed.';
 // Same name matching and password checks as the shop page (index.html: nmz, findStaff, pwOK).
 const nmz = (v) => String(v || '').toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
 // A name matches if it is the full name, the same words in any order ("Emmanuel Buckson"),
@@ -319,6 +323,7 @@ async function login(req, res) {
     console.log('login failed: ' + (s ? 'wrong password for ' + s.name : 'no staff member called "' + nmz(name) + '"'));
     serverLog('Failed login', s ? 'wrong password · on renatel.shop' : 'name not recognised: “' + name.slice(0, 40) + '” · on renatel.shop', s);
     failed(ip, 20); failed(nk, 6); return send(res, 401, { error: 'That name and password don’t match. Check how your name is spelled and try again.' }); }
+  if (isPaused(s)) { serverLog('Failed login', 'account is paused · on renatel.shop', s); return send(res, 423, { error: PAUSED_MSG(s) }); }
   if (s.locked) { serverLog('Failed login', 'account is locked · on renatel.shop', s); return send(res, 423, { error: s.name + '’s account is locked after too many wrong tries. Ask the owner or a manager to unlock it.' }); }
   loginFails.delete(nk);
   console.log('login ok: ' + s.name);
@@ -342,6 +347,7 @@ async function resetPw(req, res) {
   if (!shop.set || !shop.set.rc) return send(res, 400, { error: 'This shop has no recovery code yet. Ask the owner.' });
   if (!code || !(await pwOK('rc:' + code, shop.set.rc))) { console.log('reset failed: wrong recovery code for ' + s.name); serverLog('Failed recovery code', 'on renatel.shop', s); failed(ip, 5); failed('rcname:' + nmz(name), 5); failed('rc:all', 20); return send(res, 401, { error: 'That recovery code is not right.' }); }
   const rule = pwRule(pw, shop.set); if (rule) return send(res, 400, { error: rule });
+  if (isPaused(s)) return send(res, 423, { error: PAUSED_MSG(s) });
   await setPin(shop, s.id, pw);
   console.log('password reset with the recovery code: ' + s.name); serverLog('Password reset', 'with the shop recovery code · on renatel.shop', s);
   return send(res, 200, { ok: true, token: makeToken(s.id, cleanDev(msg.dev)), sid: s.id, name: s.name, exp: Date.now() + SESSION_DAYS * 864e5 });
@@ -390,6 +396,7 @@ async function resetCode(req, res) {
   let shop; try { shop = await shopMain(true); } catch (e) { return send(res, 502, { error: 'Could not reach the shop database. Try again in a moment.' }); }
   const s = shop && findStaff(shop.staff || [], String(msg.name || '').slice(0, 80));
   if (!s) { failed(ip, 10); return send(res, 400, { error: 'No staff member with that name. Type your name as the owner added it.' }); }
+  if (isPaused(s)) return send(res, 423, { error: PAUSED_MSG(s) });
   const sw = tooMany('send:' + s.id); if (sw) return send(res, 429, { error: 'Too many codes sent. Wait ' + sw + ' minutes, then try again.' });
   const nm = (shop.set && shop.set.name) || 'Renatel Shop', ph = shopStore.normPhone(s.phone), smsOk = !!ph && await shopStore.smsReady().catch(() => false);
   const via = msg.via === 'email' ? 'email' : msg.via === 'sms' ? 'sms' : (smsOk ? 'sms' : 'email');
@@ -417,6 +424,7 @@ async function resetByEmail(req, res) {
   if (r === 'expired') return send(res, 400, { error: 'That code has expired or was never sent. Send a new code.' });
   if (r === 'locked') return send(res, 429, { error: 'Too many wrong codes. Send a new code.' });
   if (r !== 'ok') { serverLog('Failed reset code', r + ' tries left · on renatel.shop', s); return send(res, 401, { error: r > 0 ? 'That code is not right. ' + r + (r === 1 ? ' try' : ' tries') + ' left.' : 'That code is not right, and that was the last try. Send a new code.' }); }
+  if (isPaused(s)) return send(res, 423, { error: PAUSED_MSG(s) });
   await setPin(shop, s.id, pw);
   console.log('password reset by code: ' + s.name); serverLog('Password reset', 'with a one-time code · on renatel.shop', s);
   return send(res, 200, { ok: true, token: makeToken(s.id, cleanDev(msg.dev)), sid: s.id, name: s.name, exp: Date.now() + SESSION_DAYS * 864e5 });
@@ -430,6 +438,7 @@ async function caller(req) {
     let shop; try { shop = await shopMain(false); } catch (e) { return { err: [502, 'Could not reach the shop database.'] }; }
     const s = shop && (shop.staff || []).find((x) => x.id === t.sid);
     if (!s || s.locked) return { err: [401, 'Please log in again.'] };
+    if (isPaused(s)) return { err: [401, PAUSED_MSG(s)] };
     if (shop.set && shop.set.sessEpoch && t.iat < shop.set.sessEpoch) return { err: [401, 'The owner signed out every device. Log in again.'] };
     return { staff: s };
   }

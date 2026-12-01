@@ -19,7 +19,7 @@
 const HID = 'p2$hidden$0', HID_OLD = 'old$hidden';
 const isHid = (v) => v === HID || v === HID_OLD;
 const SECRET_KEYS = ['pin', 'rst'];
-const OWNER_ONLY_STAFF = ['role', 'access', 'perms', 'branch'];
+const OWNER_ONLY_STAFF = ['role', 'access', 'perms', 'branch', 'paused', 'pauseWhy', 'pauseTs', 'pauseBy'];
 const OWNER_ONLY_SET = ['rc', 'sessEpoch', 'strongPw', 'idleMin', 'maxDisc', 'rcpts', 'branches', 'brNames'];
 const FREE = ['fails', 'nextTry'];
 // The page fills these in with its defaults when a shop has never set them (index.html: DEF); that is not a change.
