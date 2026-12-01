@@ -11,7 +11,7 @@ A point-of-sale system for a small retail shop, in a single file (`index.html`).
 - Expenses and reports with charts, plus PDF reports; any report can be run for a specific date or a from–to range (📅 Pick a date), and 📚 Full report puts every section in one PDF
 - Stock worth: what all stock is worth right now in each shop and each warehouse, at cost and at selling price, with a per-product breakdown (Reports → 💰 Stock worth)
 - Staff accounts with roles (owner, manager, accountant, cashier, stock keeper, delivery), password reset, and an activity trail
-- The owner can **pause** a staff member (Staff → ⏸ Pause, with an optional reason) and resume them later: while paused they can't log in, reset their password or use any part of the shop, and an open session ends within seconds. Their sales and records are kept. Owners can't be paused, and only the owner can pause or resume (checked on the server).
+- The owner can **pause** a staff member (Staff → ⏸ Pause) and resume them later: while paused they can't log in, reset their password or use any part of the shop, and an open session ends within seconds. Their sales and records are kept. Owners can't be paused, and only the owner can pause or resume (checked on the server).
 - Ghana regions and towns for customers, deliveries and the shop address
 
 ## Using it

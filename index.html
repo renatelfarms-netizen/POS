@@ -728,8 +728,8 @@ async function changePin(){const a=$('#pw1').value,b=$('#pw2').value,c=$('#pw3')
  if(pwRule(b))return e(pwRule(b));if(b!==c)return e('The two new entries don’t match.');if(b===a)return e('The new password / PIN is the same as the old one.');
  const s=db.staff.find(x=>x.id==me.id);s.pin=await mkHash(b);s.mustChange=false;me=s;logit('Changed own password');save();pwShow('pw2','pwe',true,'✔ Password changed. Use the new one next time you log in.');$('#pw3').classList.add('pw-ok');setTimeout(()=>{$('#dlg').classList.remove('on');render()},1400)}
 async function pauseStaff(i){const s=db.staff.find(x=>x.id==i);if(!s||me.role!='owner'||s.role=='owner')return;
- const why=await uiPrompt('Pause '+s.name+'? They will be signed out and can’t log in or use the shop until you resume them. Their sales and records stay as they are.\n\nReason (optional, they will see it):','');if(why==null)return;
- s.paused=true;s.pauseWhy=String(why).trim().slice(0,120);s.pauseTs=Date.now();s.pauseBy=me.id;logit('Paused staff account',s.name+(s.pauseWhy?' · '+s.pauseWhy:''));save();render();toast('⏸ '+s.name+' is paused')}
+ if(!await uiConfirm('Pause '+s.name+'? They will be signed out and can’t log in or use the shop until you resume them. Their sales and records stay as they are.','⏸ Pause'))return;
+ s.paused=true;delete s.pauseWhy;s.pauseTs=Date.now();s.pauseBy=me.id;logit('Paused staff account',s.name);save();render();toast('⏸ '+s.name+' is paused')}
 function resumeStaff(i){const s=db.staff.find(x=>x.id==i);if(!s||me.role!='owner')return;delete s.paused;delete s.pauseWhy;delete s.pauseTs;delete s.pauseBy;logit('Resumed staff account',s.name);save();render();toast('▶ '+s.name+' can use the shop again')}
 function unlockStaff(i){const s=db.staff.find(x=>x.id==i);s.locked=false;s.fails=0;logit('Unlocked account',s.name);save();render()}
 async function resetPin(i){const s=db.staff.find(x=>x.id==i),p=await uiPrompt('New PIN for '+s.name+' (4+ characters)');if(!p||p.length<4)return;s.pin=await mkHash(p);s.locked=false;s.fails=0;logit('Reset PIN',s.name);save();uiAlert('PIN updated.')}
