@@ -55,6 +55,13 @@ Payments use **Paystack** (Mobile Money and cards). The owner connects it in the
 - **📱** in Deliveries sends any instructions by SMS to the rider, the courier, another rider, the customer or any number.
 - Each automatic text can be switched off in Online shop → Settings → Delivery SMS. Every SMS is recorded in the activity log.
 
+## Demo site
+**https://demo.renatel.shop** is a try-it-out copy for people who want to test the POS and the online shop (`/pos` and `/`). It runs the same code with `DEMO_MODE=1` set on that site (see `demo.js`):
+- It opens on a made-up **Demo Shop** with products in both branches, two weeks of sales, customers (some owing), expenses, a delivery and four staff. The login screen has one-tap buttons for Owner, Manager, Cashier and Delivery (password `demo1234`).
+- Everything is kept in the server's memory only. The demo has no Supabase keys, so it can never touch a real shop; its backups and photo folders on the hosting are separate too.
+- No real payments, SMS or emails: payment, SMS and email keys can't be saved, and the online shop uses practice payments.
+- Every night at midnight (Ghana time) and whenever the server restarts, it goes back to a fresh sample shop and everyone is signed out. The sample staff can always log in with the demo password, even if a visitor changes their password or pauses them.
+
 ## Hosting
 The site is hosted on Hostinger as a small Node.js app: `server.js` serves `index.html` and has no dependencies. Every push to `main` deploys automatically.
 

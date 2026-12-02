@@ -59,7 +59,7 @@ main{padding:12px;max-width:1100px;margin:auto}
 .srow{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 10px;align-items:start;padding:10px 0;border-top:1px solid var(--bd)}.srow .pill{margin-left:2px}
 .av{width:34px;height:34px;border-radius:50%;display:grid;place-items:center;background:color-mix(in srgb,var(--ac) 15%,transparent);color:var(--ac);font-weight:700}
 .sact{grid-column:2;display:flex;gap:6px;flex-wrap:wrap}.sact select{font-size:13px;padding:4px 6px}
-.rolepick{display:grid;gap:6px}.rp{display:flex;gap:8px;align-items:flex-start;border:1px solid var(--bd);border-radius:10px;padding:8px;cursor:pointer}.rp input{width:auto;margin-top:3px}.rp span{display:flex;flex-direction:column}.rp:has(input:checked){border-color:var(--ac);background:color-mix(in srgb,var(--ac) 8%,transparent)}
+.demobox{display:flex;flex-direction:column;gap:8px;border:1px dashed var(--ac);border-radius:12px;padding:12px;margin:0 0 14px;background:color-mix(in srgb,var(--ac) 6%,transparent)}.demobtns{display:grid;grid-template-columns:1fr 1fr;gap:6px}.demobtns .btn{line-height:1.25;padding:8px}#demobar{background:#fff4d6;color:#5a4300;text-align:center;font-size:13px;padding:5px 10px}.rolepick{display:grid;gap:6px}.rp{display:flex;gap:8px;align-items:flex-start;border:1px solid var(--bd);border-radius:10px;padding:8px;cursor:pointer}.rp input{width:auto;margin-top:3px}.rp span{display:flex;flex-direction:column}.rp:has(input:checked){border-color:var(--ac);background:color-mix(in srgb,var(--ac) 8%,transparent)}
 @media(max-width:700px){.rhead>.chips{width:100%}.rhead>.chips button{white-space:nowrap;flex:none}}
 .rhead{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px}.pl{display:flex;justify-content:space-between;gap:10px;padding:5px 0;font-variant-numeric:tabular-nums}.pl b{font-weight:500}.pl.sub{border-top:1px solid var(--bd);font-weight:600}.pl.sub b{font-weight:700}.pl.total{border-top:2px solid var(--tx);margin-top:4px;padding-top:8px;font-size:17px;font-weight:700}.pl.total b{font-weight:800}
 .prow{display:grid;grid-template-columns:minmax(0,1fr) auto auto auto;gap:12px;align-items:center;padding:10px 0;border-bottom:1px solid var(--bd)}.prow:last-child{border-bottom:0}
@@ -276,6 +276,8 @@ const save=()=>{whNorm(curWh||'main');(db.products||[]).forEach(p=>{if(p.svc)p.s
 const logit=(a,d)=>{db.log.push({ts:Date.now(),sid:me?me.id:null,who:me?me.name:'—',a,d:d||'',b:curB});if(!WEB0&&db.log.length>2000)db.log.shift();try{ackLog(a,d)}catch(e){}};
 const hash=async p=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode('renatel:'+p)))].map(b=>b.toString(16).padStart(2,'0')).join('');
 const id=()=>{if(WEB0)return takeId();if(!DEV.dn)return db.seq++;const n=++DEV.seq;try{localStorage.setItem(K+'-dev',JSON.stringify(DEV))}catch(e){}return (DEV.dn>1?DEV.dn*1e6:0)+n};
+/* demo site: the server adds <meta name=demo> (sample staff and their password) on demo.renatel.shop */
+const DEMO=(()=>{const c=(document.querySelector('meta[name=demo]')||{}).content||'';if(!c)return null;const i=c.lastIndexOf('|');return {pw:c.slice(i+1),staff:c.slice(0,i).split(';').map(x=>{const [n,r]=x.split('|');return {n,r}})}})();
 /* ---------- shop database (cloud) ---------- */
 let DEV={};try{if(!WEB0)DEV=JSON.parse(localStorage.getItem(K+'-dev')||'{}')}catch(e){}
 if(!DEV.id){DEV={id:Math.random().toString(36).slice(2,8),dn:0,seq:0}}
@@ -378,7 +380,7 @@ const prod=i=>db.products.find(p=>p.id==i)||SVC[i], cu=i=>db.customers.find(c=>c
 
 
 const TABS={sell:'🛒 Sell',cust:'👥 Customers',inv:'📦 Inventory',exp:'💸 Expenses',rep:'📊 Reports',staff:'🔐 Staff & activity',po:'🧾 Purchases',docs:'📄 Receipts & invoices'},OWN=['inv','exp','rep','staff','set'],GROUPS=[['Sales',['sell','docs','cust','del']],['Manage',['inv','po','exp']],['Insights',['rep']],['Admin',['staff','set']]];
-function render(){document.body.classList.remove('lgmode');setTimeout(meSave,0);
+function render(){document.body.classList.remove('lgmode');if(DEMO&&!$('#demobar'))document.body.insertAdjacentHTML('afterbegin','<div id="demobar">🧪 Demo shop · made-up data · starts fresh every night · no real payments, SMS or emails</div>');setTimeout(meSave,0);
  $('#who').textContent=me?'👤 '+me.name+' ▾':'';$('#who').hidden=!me;$('#brand').textContent=db.set.name;document.title=db.set.name+' POS';applyTheme();
  const ok=t=>!!me&&staffTabs(me).includes(t);
  if(me){brCheck();const ob=staffBranches(me).length>1;$('#brsw').hidden=false;$('#brsw').textContent='📍 '+BRN()+(ob?' ▾':'');$('#brsw').style.cursor=ob?'pointer':'default'}else $('#brsw').hidden=true;
@@ -556,7 +558,10 @@ function repOld(){
  <div class="card"><b>Low stock</b>${low.map(p=>`<div class="row"><span>${esc(p.name)}</span><span class="low">${p.stock} left</span></div>`).join('')||'<p class="mut">All stocked up.</p>'}</div></div>
  <div class="card" style="margin-top:12px"><b>Recent sales</b><div class="tw"><table><tr><th>#</th><th>Time</th><th>Items</th><th>Method</th><th>Total</th><th></th></tr>${ss.slice(-30).reverse().map(s=>`<tr><td>${s.id}</td><td>${new Date(s.ts).toLocaleString()}</td><td>${s.items.reduce((a,i)=>a+i.qty,0)}</td><td>${s.method}</td><td>${money(s.total)}</td><td><button class="btn sm" onclick="showReceipt(db.sales.find(x=>x.id==${s.id}))">Receipt</button></td></tr>`).join('')}</table></div></div>`}
 const box=(t,b)=>`<div class="card" style="max-width:380px;margin:30px auto"><b>${t}</b><div class="form" style="margin-top:10px;flex-direction:column">${b}</div></div>`;
-function webLoginView(){return loginShell({u:'wu',p:'wp',msg:'wmsg',btn:'wbtn',go:'doWebLogin',forgot:'webForgot',foot:'Secure login · everything runs online'})}
+function webLoginView(){return loginShell({u:'wu',p:'wp',msg:'wmsg',btn:'wbtn',go:'doWebLogin',forgot:'webForgot',foot:DEMO?'Demo shop · made-up data · starts fresh every night':'Secure login · everything runs online',top:DEMO?demoBox():''})}
+/* ---------- demo site (the server adds <meta name=demo> on demo.renatel.shop): one-tap logins for the sample staff ---------- */
+function demoBox(){return `<div class="demobox"><b>👋 Try the demo</b><small class="mut">Tap a person to open the shop as them. Everything here is made up, and it all starts fresh every night. No real payments, SMS or emails are sent.</small><div class="demobtns">${DEMO.staff.map(x=>`<button type="button" class="btn" onclick="demoGo('${esc(x.n)}')">${RICON[x.r]||'👤'} ${esc(ROLES[x.r]?ROLES[x.r].label:x.r)}<br><small class="mut">${esc(x.n)}</small></button>`).join('')}</div><small class="mut">Or log in below: any name above, password <b>${esc(DEMO.pw)}</b></small></div>`}
+function demoGo(n){$('#wu').value=n;$('#wp').value=DEMO.pw;doWebLogin()}
 function webForgot(){const nm=esc(($('#wu')||{}).value||'');$('#dlgc').innerHTML=`<b>🔑 Reset your password</b>
  <div class="seg2" style="display:flex;gap:14px;flex-wrap:wrap;margin:8px 0 4px" class="ln"><label class="ln"><input type="radio" name="wfm" value="sms" checked onchange="wfMode()"> 📱 Text me a code</label><label class="ln"><input type="radio" name="wfm" value="em" onchange="wfMode()"> 📧 Email me a code</label><label class="ln"><input type="radio" name="wfm" value="rc" onchange="wfMode()"> 🔑 Use the recovery code</label></div>
  <label class="fl" style="margin-top:6px"><span class="mut">Your name</span><input id="wf_n" value="${nm}" autocapitalize="words" spellcheck="false"></label>
@@ -614,8 +619,8 @@ function ctLabel(root){(root||document).querySelectorAll('#app .tw table,#dlgc .
 let ctT=null;new MutationObserver(()=>{clearTimeout(ctT);ctT=setTimeout(()=>ctLabel(),30)}).observe(document.body,{childList:true,subtree:true});
 function loginShell(o){document.body.classList.add('lgmode');const h=new Date().getHours(),hi=h<12?'Good morning':h<17?'Good afternoon':'Good evening',lg=db.set.rx&&db.set.rx.logo;
  return `<div class="lg2"><div class="lg2-card">
-  <div class="lg2-brand"><div class="lg2-logo">${lg?`<img src="${lg}" alt="">`:(WEB0?'<img src="/logo-icon.svg" alt="" style="width:100%;height:100%">':'🛍️')}</div><h1>${esc(db.set.name)}</h1><p>${hi} · ${new Date().toLocaleDateString(undefined,{weekday:'long',day:'numeric',month:'long'})}</p></div>
-  <form onsubmit="event.preventDefault();${o.go}()" novalidate>
+  <div class="lg2-brand"><div class="lg2-logo">${lg?`<img src="${lg}" alt="">`:(WEB0?'<img src="/logo-icon.svg" alt="" style="width:100%;height:100%">':'🛍️')}</div><h1>${esc(DEMO&&!me?'Demo Shop':db.set.name)}</h1><p>${hi} · ${new Date().toLocaleDateString(undefined,{weekday:'long',day:'numeric',month:'long'})}</p></div>
+  ${o.top||''}<form onsubmit="event.preventDefault();${o.go}()" novalidate>
    <label class="lg2-f" for="${o.u}"><span>Name</span><div class="lg2-in">${LGI.user}<input id="${o.u}" type="text" autocomplete="username" autocapitalize="words" spellcheck="false" placeholder="Your name" value="${esc(o.name||'')}" onkeydown="if(event.key=='Enter'){event.preventDefault();$('#${o.p}').focus()}" oninput="pwClear('${o.u}','${o.msg}')"></div></label>
    <label class="lg2-f" for="${o.p}"><span>Password</span><div class="lg2-in">${LGI.lock}<input id="${o.p}" type="password" autocomplete="current-password" placeholder="Password or PIN" oninput="pwClear('${o.p}','${o.msg}')"><button type="button" class="lg2-eye" onclick="lgEye(this,'${o.p}')" aria-label="Show password" title="Show password">${LGI.eye}</button></div></label>
    <p id="${o.msg}" class="msg" role="status" aria-live="polite"></p>
