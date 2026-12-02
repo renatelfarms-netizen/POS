@@ -5,6 +5,7 @@ A point-of-sale system for a small retail shop, in a single file (`index.html`).
 ## Features
 - Sales with receipts, split payments, discounts, refunds and editable receipts
 - Inventory with cost and sale prices, SKUs, stock history and expiry dates
+- **Shop stock** (green) and **Warehouse** (purple) pages are colour-coded with a band at the top saying where the stock is: on the shop shelves of the branch (what customers can buy) or in storage (sent to a shop before it can be sold)
 - Customers, credit balances and invoices
 - Deliveries with riders and pay-on-delivery
 - Purchase orders and supplier balances
