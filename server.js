@@ -21,15 +21,10 @@ const os = require('os');
 const zlib = require('zlib');
 const crypto = require('crypto');
 const guard = require('./guard');
-const demo = require('./demo'); // DEMO_MODE=1: try-it-out copy with a sample shop kept in memory (demo.js)
-const DEMO = demo.on();
-// The demo must never reach a real shop: drop any Supabase keys, and sign its sessions and links with a fresh secret.
-if (DEMO) { delete process.env.SUPABASE_URL; delete process.env.SUPABASE_KEY; delete process.env.PAYSTACK_SECRET_KEY; delete process.env.BACKUP_CODE; process.env.SUPABASE_BACKUP_TOKEN = crypto.randomBytes(32).toString('hex'); }
 
 const PAGE = path.join(__dirname, 'index.html');
 const PORT = process.env.PORT || 3000;
-// The demo never shares folders with a real shop on the same hosting account.
-const BACKUP_DIR = DEMO ? path.join(os.homedir(), 'renatel-demo-backups') : (process.env.BACKUP_DIR || path.join(os.homedir(), 'renatel-backups'));
+const BACKUP_DIR = process.env.BACKUP_DIR || path.join(os.homedir(), 'renatel-backups');
 const MAX_BODY = 25 * 1024 * 1024;
 
 const HEADERS = {
@@ -54,7 +49,7 @@ function page() {
   if (!cache) {
     const raw = fs.readFileSync(PAGE, 'utf8');
     VERSION = crypto.createHash('sha256').update(raw).digest('hex').slice(0, 12);
-    cache = Buffer.from(raw.replace('<head>', '<head><meta name="app-version" content="' + VERSION + '">' + (DEMO ? '<meta name="demo" content="' + demo.STAFF.map((x) => x.name + '|' + x.role).join(';') + '|' + demo.PW + '">' : '')));
+    cache = Buffer.from(raw.replace('<head>', '<head><meta name="app-version" content="' + VERSION + '">'));
   }
   return cache;
 }
@@ -72,7 +67,7 @@ function clientIp(req) {
   return String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
 }
 function codeOK(req) {
-  const want = DEMO ? '' : process.env.BACKUP_CODE; // no shop code in the demo: staff log in
+  const want = process.env.BACKUP_CODE;
   if (!want) return 'off';
   const ip = clientIp(req), f = fails.get(ip), all = fails.get('*all');
   if ((f && f.until > Date.now()) || (all && all.until > Date.now())) return 'wait';
@@ -116,7 +111,6 @@ function counts(d) {
 // ---- copies on the hosting ----
 // One gzip file per backup, plus index.json with the list. Kept outside the website folder.
 async function hostIndex() {
-  if (DEMO) return [];
   try { return JSON.parse(await fsp.readFile(path.join(BACKUP_DIR, 'index.json'), 'utf8')); } catch (e) { return []; }
 }
 let hostQueue = Promise.resolve();
@@ -126,7 +120,6 @@ function hostSave(dev, name, raw, digest, cnt) {
   return job;
 }
 async function hostSaveNow(dev, name, raw, digest, cnt) {
-  if (DEMO) return { skipped: true }; // demo backups stay in memory only
   await fsp.mkdir(BACKUP_DIR, { recursive: true, mode: 0o700 });
   const idx = await hostIndex();
   const lastForDev = idx.filter((x) => x.device === dev).sort((a, b) => b.at.localeCompare(a.at))[0];
@@ -156,9 +149,8 @@ async function hostGet(id) {
 }
 
 // ---- copies in Supabase (through locked-down database functions) ----
-const sbOn = () => DEMO || !!(process.env.SUPABASE_URL && process.env.SUPABASE_KEY && process.env.SUPABASE_BACKUP_TOKEN);
+const sbOn = () => !!(process.env.SUPABASE_URL && process.env.SUPABASE_KEY && process.env.SUPABASE_BACKUP_TOKEN);
 async function sbCall(fn, args, bodyRaw) {
-  if (DEMO) return demo.call(fn, args, bodyRaw);
   const url = process.env.SUPABASE_URL.replace(/\/+$/, '') + '/rest/v1/rpc/' + fn;
   const body = bodyRaw || JSON.stringify(Object.assign({ p_token: process.env.SUPABASE_BACKUP_TOKEN }, args));
   const r = await fetch(url, {
@@ -236,7 +228,7 @@ async function restoreDocs(docs, by) {
   console.log('restore: ' + n + ' documents changed by ' + by);
   return n;
 }
-if (sbOn() && !DEMO) {
+if (sbOn()) {
   setTimeout(() => snapshot('Automatic').catch((e) => console.error('auto backup', e.message)), 60000).unref();
   setInterval(() => snapshot('Automatic').catch((e) => console.error('auto backup', e.message)), SNAP_MIN * 60000).unref();
 }
@@ -263,8 +255,7 @@ function serverLog(a, d, who) {
 // ---- staff login: name + password are checked here against the shared shop's staff list ----
 // A correct login returns a signed session token; devices use it for /api/db and backups.
 const SESSION_DAYS = 1; // a login lasts one day (or until the browser tab is closed)
-const DEMO_SECRET = crypto.randomBytes(32).toString('hex');
-const secret = () => DEMO ? DEMO_SECRET : sha('renatel-session:' + (process.env.SUPABASE_BACKUP_TOKEN || ''));
+const secret = () => sha('renatel-session:' + (process.env.SUPABASE_BACKUP_TOKEN || ''));
 const b64u = (s) => Buffer.from(s).toString('base64url');
 const sign = (body) => crypto.createHmac('sha256', secret()).update(body).digest('base64url');
 function makeToken(sid, dev) {
@@ -328,13 +319,12 @@ async function login(req, res) {
   let shop; try { shop = await shopMain(true); } catch (e) { console.error('login', e.message); return send(res, 502, { error: 'Could not reach the shop database. Try again in a moment.' }); }
   if (!shop) return send(res, 404, { error: 'The shop has not been set up yet.', setup: true });
   const s = findStaff(shop.staff || [], name);
-  const demoIn = DEMO && demo.isSeed(s) && pw === demo.PW; // the sample staff always open with the demo password
-  if (!s || !(demoIn || await pwOK(pw, s.pin))) {
+  if (!s || !(await pwOK(pw, s.pin))) {
     console.log('login failed: ' + (s ? 'wrong password for ' + s.name : 'no staff member called "' + nmz(name) + '"'));
     serverLog('Failed login', s ? 'wrong password · on renatel.shop' : 'name not recognised: “' + name.slice(0, 40) + '” · on renatel.shop', s);
     failed(ip, 20); failed(nk, 6); return send(res, 401, { error: 'That name and password don’t match. Check how your name is spelled and try again.' }); }
-  if (isPaused(s) && !demoIn) { serverLog('Failed login', 'account is paused · on renatel.shop', s); return send(res, 423, { error: PAUSED_MSG(s) }); }
-  if (s.locked && !demoIn) { serverLog('Failed login', 'account is locked · on renatel.shop', s); return send(res, 423, { error: s.name + '’s account is locked after too many wrong tries. Ask the owner or a manager to unlock it.' }); }
+  if (isPaused(s)) { serverLog('Failed login', 'account is paused · on renatel.shop', s); return send(res, 423, { error: PAUSED_MSG(s) }); }
+  if (s.locked) { serverLog('Failed login', 'account is locked · on renatel.shop', s); return send(res, 423, { error: s.name + '’s account is locked after too many wrong tries. Ask the owner or a manager to unlock it.' }); }
   loginFails.delete(nk);
   console.log('login ok: ' + s.name);
   const dev = cleanDev(msg.dev);
@@ -447,9 +437,8 @@ async function caller(req) {
     if (!t || !sbOn()) return { err: [401, 'Please log in again.'] };
     let shop; try { shop = await shopMain(false); } catch (e) { return { err: [502, 'Could not reach the shop database.'] }; }
     const s = shop && (shop.staff || []).find((x) => x.id === t.sid);
-    const seed = DEMO && demo.isSeed(s);
-    if (!s || (s.locked && !seed)) return { err: [401, 'Please log in again.'] };
-    if (isPaused(s) && !seed) return { err: [401, PAUSED_MSG(s)] };
+    if (!s || s.locked) return { err: [401, 'Please log in again.'] };
+    if (isPaused(s)) return { err: [401, PAUSED_MSG(s)] };
     if (shop.set && shop.set.sessEpoch && t.iat < shop.set.sessEpoch) return { err: [401, 'The owner signed out every device. Log in again.'] };
     return { staff: s };
   }
@@ -602,7 +591,7 @@ async function api(req, res, url) {
 }
 
 // ---- product photos served at /img/<key> (cached on the hosting, outside the website folder) ----
-const PHOTO_DIR = DEMO ? path.join(os.homedir(), 'renatel-demo-photos') : (process.env.PHOTO_DIR || path.join(os.homedir(), 'renatel-photos'));
+const PHOTO_DIR = process.env.PHOTO_DIR || path.join(os.homedir(), 'renatel-photos');
 const PHOTO_EXT = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
 function photoCacheSave(key, mime, buf) {
   fsp.mkdir(PHOTO_DIR, { recursive: true }).then(() => fsp.writeFile(path.join(PHOTO_DIR, key + '.' + PHOTO_EXT[mime]), buf)).catch((e) => console.error('photo cache', e.message));
@@ -620,7 +609,6 @@ async function photoServe(req, res, key) {
 }
 
 // ---- online shop (renatel.shop/store): see store.js ----
-if (DEMO) demo.start();
 const shopStore = require('./store')({ sbCall, sbOn, send, readBody, serverLog, shopMain, clientIp, sendEmail, HEADERS, caller });
 
 http.createServer((req, res) => {
@@ -692,4 +680,4 @@ http.createServer((req, res) => {
     res.writeHead(500, { 'Content-Type': 'text/plain' });
     res.end('The shop page is missing.');
   }
-}).listen(PORT, () => console.log((DEMO ? 'DEMO ' : '') + 'Renatel Shop running on port ' + PORT + (process.env.BACKUP_CODE ? ', online backup on' : ', online backup not set up')));
+}).listen(PORT, () => console.log('Renatel Shop running on port ' + PORT + (process.env.BACKUP_CODE ? ', online backup on' : ', online backup not set up')));
