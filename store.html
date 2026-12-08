@@ -208,7 +208,10 @@ input.f:focus,textarea.f:focus{border-color:var(--g);box-shadow:0 0 0 3px var(--
 .price{white-space:nowrap}.pfoot{flex-wrap:wrap;row-gap:8px}
 @media (prefers-reduced-motion:reduce){.art *,.promo .pbig,.fadeup,.rv,.p.pop{animation:none!important;transition:none!important}.fadeup,.rv,.art .chipf{opacity:1;transform:none}.art .bag .slide.on{opacity:1}}
 .mslogo{display:inline-grid;place-items:center;width:34px;height:34px;border-radius:9px;background:var(--y,#ffc94d);color:var(--ink,#1b1f1d);font-weight:800;font-size:18px}
+/* No up/down arrows on number boxes */
+input[type=number]::-webkit-inner-spin-button,input[type=number]::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}input[type=number]{-moz-appearance:textfield;appearance:textfield}
 </style>
+<script>/* Scrolling over a number box must not change its figure */document.addEventListener('wheel',function(e){var t=e.target;if(t&&t.tagName==='INPUT'&&t.type==='number'&&document.activeElement===t)t.blur()},{passive:true});</script>
 </head>
 <body>
 <header class="nav"><div class="wrap">

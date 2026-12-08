@@ -243,7 +243,10 @@ html,body{overscroll-behavior-y:contain}
 .iside{display:flex;flex-direction:column;align-items:flex-end;gap:6px;flex:none}.iact{display:flex;gap:6px}
 .imenu{display:flex;flex-direction:column;gap:8px}.imenu .btn{width:100%}
 @media(max-width:520px){.istats .stat b{font-size:15px}.istats .stat{padding:8px 10px}}
+/* No up/down arrows on number boxes */
+input[type=number]::-webkit-inner-spin-button,input[type=number]::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}input[type=number]{-moz-appearance:textfield;appearance:textfield}
 </style>
+<script>/* Scrolling over a number box must not change its figure */document.addEventListener('wheel',function(e){var t=e.target;if(t&&t.tagName==='INPUT'&&t.type==='number'&&document.activeElement===t)t.blur()},{passive:true});</script>
 </head>
 <body>
 <header>
