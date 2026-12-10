@@ -37,7 +37,9 @@ const HEADERS = {
   'Permissions-Policy': 'camera=(self), microphone=(), geolocation=(self), payment=()',
   'Referrer-Policy': 'strict-origin-when-cross-origin',
   'Strict-Transport-Security': 'max-age=31536000',
-  'Permissions-Policy': 'camera=(), microphone=(), geolocation=()'
+  // Report-only for now: browsers log (in the console) any script that is not from this site, cdnjs or Paystack,
+  // without blocking it. Once nothing legitimate shows up, rename this header to enforce it.
+  'Content-Security-Policy-Report-Only': "script-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com https://js.paystack.co https://checkout.paystack.com"
 };
 
 let cache = null;
@@ -55,8 +57,16 @@ const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
 
 // ---- backup code check, with a limit on wrong tries ----
 const fails = new Map(); // ip -> {n, until}
+// The left end of X-Forwarded-For is whatever the visitor typed, so it can't be trusted for rate limits.
+// Each proxy in front of the app (web server, CDN) adds the address it saw to the right end.
+// TRUST_PROXY_HOPS = how many proxies sit in front of the app; the real visitor is that many entries from the right.
+// Check the chain at /api/platform/admin/whoami (admin only) before setting it. Not set: old behaviour (left end).
 function clientIp(req) {
-  return String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
+  const xff = String(req.headers['x-forwarded-for'] || '').split(',').map((x) => x.trim()).filter(Boolean);
+  const hops = parseInt(process.env.TRUST_PROXY_HOPS || '', 10);
+  if (!xff.length) return String(req.socket.remoteAddress || '');
+  if (!(hops > 0)) return xff[0];
+  return xff[Math.max(0, xff.length - hops)];
 }
 function codeOK(req) {
   const want = process.env.BACKUP_CODE;
@@ -538,7 +548,8 @@ const hourHits = new Map();
 function hourly(key, max, win = 3600e3) { const h = hourHits.get(key) || { n: 0, at: Date.now() }; if (Date.now() - h.at > win) { h.n = 0; h.at = Date.now(); } h.n++; hourHits.set(key, h); return h.n <= max; }
 setInterval(() => { const t = Date.now(); for (const [k, v] of hourHits) if (t - v.at > 864e5) hourHits.delete(k); }, 3600e3).unref();
 function tooMany(key) { const f = loginFails.get(key); return f && f.until > Date.now() ? Math.ceil((f.until - Date.now()) / 60000) : 0; }
-function failed(key, max) { const f = loginFails.get(key) || { n: 0, until: 0 }; f.n++; if (f.n >= max) { f.until = Date.now() + 15 * 60000; f.n = 0; } loginFails.set(key, f); }
+function failed(key, max) { failedFor(key, max, 15 * 60000); }
+function failedFor(key, max, ms) { const f = loginFails.get(key) || { n: 0, until: 0 }; f.n++; if (f.n >= max) { f.until = Date.now() + ms; f.n = 0; } loginFails.set(key, f); }
 setInterval(() => { const t = Date.now(); for (const [k, v] of loginFails) if (v.until && v.until < t) loginFails.delete(k); }, 600000).unref();
 
 // Is the shop open? Paused shops can't log in. Their data is kept.
@@ -996,13 +1007,14 @@ async function emailLogin(req, res) {
   if (!pw) return send(res, 400, { error: 'Type your password.', f: 'pw' });
   const ik = 'eli:' + clientIp(req), ek = 'ele:' + email, w = tooMany(ik) || tooMany(ek);
   if (w) return send(res, 429, { error: 'Too many wrong tries. Wait ' + w + ' minute' + (w > 1 ? 's' : '') + ', then try again.' });
+  { const d = dayFails.get(ek); if (d && d.n >= 40 && Date.now() - d.at < 864e5) return send(res, 429, { error: 'Too many wrong passwords today for this email. Reset the password (Forgot password) or try again tomorrow.' }); }
   let M; try { M = await byEmail(email, true); } catch (e) { console.error('email login', e.message); return send(res, 502, { error: 'Could not reach the database. Try again in a moment.' }); }
   const ok = [];
   for (const x of M) if (await pwOK(pw, x.staff.pin)) ok.push(x);
-  if (!ok.length) { failed(ik, 20); failed(ek, 6); return send(res, 401, { error: 'That email and password don’t match. Check them and try again.' }); }
+  if (!ok.length) { failed(ik, 20); failed(ek, 6); { const d = dayFails.get(ek), t = Date.now(); dayFails.set(ek, d && t - d.at < 864e5 ? { n: d.n + 1, at: d.at } : { n: 1, at: t }); } return send(res, 401, { error: 'That email and password don’t match. Check them and try again.' }); }
   const open = ok.filter((x) => planState(x.shop) !== 'suspended' && !x.staff.locked);
   if (!open.length) { const x = ok[0]; return send(res, 403, { error: x.staff.locked ? 'Your account in ' + x.shop.name + ' is locked after too many wrong tries. Ask the owner or a manager to unlock it.' : x.shop.name + ' has been paused. Contact ' + PLATFORM + ' to open it again. All your data is kept safe.' }); }
-  loginFails.delete(ek);
+  loginFails.delete(ek); dayFails.delete(ek);
   for (const x of open) ctx.run({ shop: x.shop }, () => serverLog('Logged in with email', 'on ' + SITE + ' login page', x.staff));
   return send(res, 200, { ok: true, shops: open.map((x) => sess(x.shop, x.staff, m.dev)) });
 }
@@ -1108,11 +1120,12 @@ async function platformApi(req, res, url) {
     let m; try { m = JSON.parse(await readBody(req)); } catch (e) { return send(res, 400, { error: 'Not valid data.' }); }
     let hk; try { hk = await adminHash(true); } catch (e) { return send(res, 503, { error: 'Could not check the password right now. Try again in a moment.' }); }
     if (!hk && !process.env.PLATFORM_ADMIN_PASSWORD) return send(res, 503, { error: 'Set PLATFORM_ADMIN_PASSWORD on the server first.' });
-    if (!(await adminPwOK(String(m.password || '').slice(0, 200)))) { failed(k, 6); failed('adm:all', 20); return send(res, 401, { error: 'Wrong admin password.' }); }
+    if (!(await adminPwOK(String(m.password || '').slice(0, 200)))) { failed(k, 6); failedFor('adm:all', 30, 2 * 60000); return send(res, 401, { error: 'Wrong admin password.' }); }
     loginFails.delete(k); return send(res, 200, { ok: true, token: adminToken() });
   }
   if (url.startsWith('/api/platform/admin/')) {
     if (!(await adminOK(req))) return send(res, 401, { error: 'Log in as admin again.' });
+    if (req.method === 'GET' && url === '/api/platform/admin/whoami') return send(res, 200, { forwardedFor: String(req.headers['x-forwarded-for'] || ''), realIpHeader: String(req.headers['x-real-ip'] || ''), socket: String(req.socket.remoteAddress || ''), usedIp: clientIp(req), hops: process.env.TRUST_PROXY_HOPS || '(not set)' });
     if (req.method === 'POST' && url === '/api/platform/admin/password') {
       const k = 'admpw:' + clientIp(req), w = tooMany(k); if (w) return send(res, 429, { error: 'Too many wrong tries. Wait ' + w + ' minutes.' });
       let m; try { m = JSON.parse(await readBody(req)); } catch (e) { return send(res, 400, { error: 'Not valid data.' }); }
