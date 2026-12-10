@@ -241,6 +241,9 @@ function pane(){const v=V,s=v.shop,D=v.details||{},L=shops.find(x=>x.id==s.id)||
 async function del(id){const s=shops.find(x=>x.id==id);const v=prompt('Delete '+s.name+' for good?\n\nThis removes the shop, its staff, products, sales and backups. It cannot be undone.\n\nType the shop link to confirm: '+s.slug);if(v===null)return;
  try{await api('shop',{id,act:'delete',confirm:v});shops=shops.filter(x=>x.id!=id);const o=$('#ov');if(o)o.remove();draw();alert(s.name+' was deleted.')}catch(e){alert(e.message)}}
 tok?load():login();
+
+// Connection check (temporary): shows the address chain so TRUST_PROXY_HOPS can be set. Remove once it is set.
+{const _load=load;load=async function(){const r=await _load.apply(this,arguments);try{const w=await api('whoami');const d=document.createElement('div');d.className='card';d.id='whoami';d.style.cssText='margin-top:16px;font:12px ui-monospace,monospace;word-break:break-all;line-height:1.6';d.textContent='Connection check · forwarded-for: '+(w.forwardedFor||'(none)')+' · x-real-ip: '+(w.realIpHeader||'(none)')+' · socket: '+w.socket+' · IP used: '+w.usedIp+' · TRUST_PROXY_HOPS: '+w.hops;const o=document.getElementById('whoami');if(o)o.remove();$('#app').appendChild(d)}catch(e){}return r}}
 </script>
 </body>
 </html>
