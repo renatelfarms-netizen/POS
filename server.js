@@ -561,6 +561,10 @@ function shopClosed() {
   if (planState(sh) === 'suspended') return [403, 'This shop has been paused. Contact ' + PLATFORM + ' to open it again. All your data is kept safe.'];
   return null;
 }
+// The owner can pause a staff member (Staff → ⏸ Pause): no login, no password reset, and any open session stops
+// working within seconds. An owner is never paused, so the shop can't be shut out by mistake.
+const isPaused = (s) => !!(s && s.paused && s.role !== 'owner');
+const PAUSED_MSG = (s) => s.name + '’s account is paused by the owner. Speak to the owner to have it resumed.';
 async function login(req, res) {
   if (!sbOn()) return send(res, 503, { error: 'The shop database is not set up on the server yet.' });
   { const c = shopClosed(); if (c) return send(res, c[0], { error: c[1], closed: true }); }
@@ -582,6 +586,7 @@ async function login(req, res) {
     console.log('login failed: ' + (s ? 'wrong password for ' + s.name : 'no staff member called "' + nmz(name) + '"'));
     serverLog('Failed login', s ? 'wrong password · on ' + SITE : 'name not recognised: “' + name.slice(0, 40) + '” · on ' + SITE, s);
     failed(ip, 20); failed(nk, 6); return send(res, 401, { error: 'That email and password don’t match. Check the email and try again.' }); }
+  if (isPaused(s)) { serverLog('Failed login', 'account is paused · on ' + SITE, s); return send(res, 423, { error: PAUSED_MSG(s) }); }
   if (s.locked) { serverLog('Failed login', 'account is locked · on ' + SITE, s); return send(res, 423, { error: s.name + '’s account is locked after too many wrong tries. Ask the owner or a manager to unlock it.' }); }
   loginFails.delete(nk); loginFails.delete(sk); dayFails.delete(sk);
   console.log('login ok: ' + s.name);
@@ -605,6 +610,7 @@ async function resetPw(req, res) {
   if (!shop.set || !shop.set.rc) return send(res, 400, { error: 'This shop has no recovery code yet. Ask the owner.' });
   if (!code || !(await pwOK('rc:' + code, shop.set.rc))) { console.log('reset failed: wrong recovery code for ' + s.name); serverLog('Failed recovery code', 'on ' + SITE, s); failed(ip, 5); failed(sk, 10); return send(res, 401, { error: 'That recovery code is not right.' }); }
   const rule = pwRule(pw, shop.set); if (rule) return send(res, 400, { error: rule });
+  if (isPaused(s)) return send(res, 423, { error: PAUSED_MSG(s) });
   await setPin(shop, s.id, pw);
   console.log('password reset with the recovery code: ' + s.name); serverLog('Password reset', 'with the shop recovery code · on ' + SITE, s);
   return send(res, 200, { ok: true, token: makeToken(s.id, cleanDev(msg.dev)), sid: s.id, name: s.name, exp: Date.now() + SESSION_DAYS * 864e5 });
@@ -654,6 +660,7 @@ async function resetCode(req, res) {
   let shop; try { shop = await shopMain(true); } catch (e) { return send(res, 502, { error: 'Could not reach the shop database. Try again in a moment.' }); }
   const s = shop && findStaff(shop.staff || [], String(msg.name || '').slice(0, 80));
   if (!s) { failed(ip, 10); return send(res, 400, { error: 'No staff account has that email. Use the email on your account.' }); }
+  if (isPaused(s)) return send(res, 423, { error: PAUSED_MSG(s) });
   const st = store(), nm = (shop.set && shop.set.name) || PLATFORM, ph = st.normPhone(s.phone), smsOk = !!ph && await st.smsReady().catch(() => false);
   const via = msg.via === 'email' ? 'email' : msg.via === 'sms' ? 'sms' : (smsOk ? 'sms' : 'email');
   if (via === 'sms' && !smsOk) return send(res, 400, { error: ph ? 'SMS codes are not set up for this shop yet. Choose “Email me a code” or the recovery code.' : 'No phone number is saved for ' + s.name + '. Choose “Email me a code”, or ask the owner.' });
@@ -681,6 +688,7 @@ async function resetByEmail(req, res) {
   if (r === 'expired') return send(res, 400, { error: 'That code has expired or was never sent. Send a new code.' });
   if (r === 'locked') return send(res, 429, { error: 'Too many wrong codes. Send a new code.' });
   if (r !== 'ok') { serverLog('Failed reset code', r + ' tries left · on ' + SITE, s); return send(res, 401, { error: r > 0 ? 'That code is not right. ' + r + (r === 1 ? ' try' : ' tries') + ' left.' : 'That code is not right, and that was the last try. Send a new code.' }); }
+  if (isPaused(s)) return send(res, 423, { error: PAUSED_MSG(s) });
   await setPin(shop, s.id, pw);
   console.log('password reset by code: ' + s.name); serverLog('Password reset', 'with a one-time code · on ' + SITE, s);
   return send(res, 200, { ok: true, token: makeToken(s.id, cleanDev(msg.dev)), sid: s.id, name: s.name, exp: Date.now() + SESSION_DAYS * 864e5 });
@@ -701,6 +709,7 @@ async function resetApprove(req, res) {
   if (!appr || appr.locked || !(await pwOK(aPw, appr.pin))) { failed(ip, 6); failed(ak, 6); serverLog('Failed approval', 'wrong approver password · on ' + SITE, appr || null); return send(res, 401, { error: 'That approver name and password don’t match.' }); }
   const canApprove = appr.id !== target.id && (appr.role === 'owner' || (appr.role === 'manager' && !['owner', 'manager'].includes(target.role)));
   if (!canApprove) return send(res, 403, { error: appr.name + ' can’t approve this reset.' });
+  if (isPaused(target)) return send(res, 423, { error: PAUSED_MSG(target) });
   const rule = pwRule(pw, shop.set); if (rule) return send(res, 400, { error: rule });
   await setPin(shop, target.id, pw);
   serverLog('Password reset', 'approved by ' + appr.name + ' · on ' + SITE, target);
@@ -717,6 +726,7 @@ async function caller(req) {
     let shop; try { shop = await shopMain(false); } catch (e) { return { err: [502, 'Could not reach the shop database.'] }; }
     const s = shop && (shop.staff || []).find((x) => x.id === t.sid);
     if (!s || s.locked) return { err: [401, 'Please log in again.'] };
+    if (isPaused(s)) return { err: [401, PAUSED_MSG(s)] };
     if (shop.set && shop.set.sessEpoch && t.iat < shop.set.sessEpoch) return { err: [401, 'The owner signed out every device. Log in again.'] };
     if (s.pwAt && t.iat < s.pwAt && !(s.pwDev && t.dev === s.pwDev && s.pwIat && t.iat === s.pwIat)) return { err: [401, 'Your password was changed. Log in again.'] }; // only the very login that changed it stays in
     return { staff: s, dev: t.dev, iat: t.iat };
@@ -760,7 +770,7 @@ async function api(req, res, url) {
     if (wait) return send(res, 429, { error: 'Too many wrong tries. Wait ' + wait + ' minute' + (wait > 1 ? 's' : '') + ', then try again.' });
     let shop; try { shop = await shopMain(false); } catch (e) { return send(res, 502, { error: 'Could not reach the shop database.' }); }
     const s = shop && (shop.staff || []).find((x) => x.id === sid);
-    if (!s || s.locked || !(await pwOK(pw, s.pin))) { failed(vk, 6); return send(res, 401, { error: 'That password is not right.' }); }
+    if (!s || s.locked || isPaused(s) || !(await pwOK(pw, s.pin))) { failed(vk, 6); return send(res, 401, { error: 'That password is not right.' }); }
     loginFails.delete(vk); return send(res, 200, { ok: true, name: s.name });
   }
   // Restoring or listing backups: shop code, or the owner / a manager logged in.
@@ -1012,8 +1022,8 @@ async function emailLogin(req, res) {
   const ok = [];
   for (const x of M) if (await pwOK(pw, x.staff.pin)) ok.push(x);
   if (!ok.length) { failed(ik, 20); failed(ek, 6); { const d = dayFails.get(ek), t = Date.now(); dayFails.set(ek, d && t - d.at < 864e5 ? { n: d.n + 1, at: d.at } : { n: 1, at: t }); } return send(res, 401, { error: 'That email and password don’t match. Check them and try again.' }); }
-  const open = ok.filter((x) => planState(x.shop) !== 'suspended' && !x.staff.locked);
-  if (!open.length) { const x = ok[0]; return send(res, 403, { error: x.staff.locked ? 'Your account in ' + x.shop.name + ' is locked after too many wrong tries. Ask the owner or a manager to unlock it.' : x.shop.name + ' has been paused. Contact ' + PLATFORM + ' to open it again. All your data is kept safe.' }); }
+  const open = ok.filter((x) => planState(x.shop) !== 'suspended' && !x.staff.locked && !isPaused(x.staff));
+  if (!open.length) { const x = ok[0]; return send(res, 403, { error: isPaused(x.staff) ? PAUSED_MSG(x.staff) : x.staff.locked ? 'Your account in ' + x.shop.name + ' is locked after too many wrong tries. Ask the owner or a manager to unlock it.' : x.shop.name + ' has been paused. Contact ' + PLATFORM + ' to open it again. All your data is kept safe.' }); }
   loginFails.delete(ek); dayFails.delete(ek);
   for (const x of open) ctx.run({ shop: x.shop }, () => serverLog('Logged in with email', 'on ' + SITE + ' login page', x.staff));
   return send(res, 200, { ok: true, shops: open.map((x) => sess(x.shop, x.staff, m.dev)) });
@@ -1045,7 +1055,8 @@ async function emailReset(req, res) {
   if (rc.tries >= 5) { emailCodes.delete(email); return send(res, 429, { error: 'Too many wrong codes. Send a new code.' }); }
   if (sha('erst:' + String(m.code || '').replace(/\D/g, '')) !== rc.h) { rc.tries++; return send(res, 401, { error: 'That code is not right. ' + (5 - rc.tries) + ' tries left.' }); }
   const rule = pwRule(pw, {}); if (rule) return send(res, 400, { error: rule });
-  const M = await byEmail(email, true);
+  const M = (await byEmail(email, true)).filter((x) => !isPaused(x.staff));
+  if (!M.length) return send(res, 423, { error: 'This account is paused by the owner. Speak to the owner to have it resumed.' });
   for (const x of M) await ctx.run({ shop: x.shop }, async () => { const main = await shopMain(true); await setPin(main, x.staff.id, pw); serverLog('Password reset', 'with a code emailed to ' + maskEmail(email) + ' · login page', x.staff); });
   emailCodes.delete(email);
   const open = M.filter((x) => planState(x.shop) !== 'suspended');
