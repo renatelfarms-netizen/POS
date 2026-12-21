@@ -216,6 +216,13 @@ function records(col, cur, next, me) {
     return { doc: next, blocked };
   }
   if (col === 'customers') {
+    // credit payments already recorded (pays) stay as they are unless the person may delete; only Customers staff add them
+    const mayPay = trusted(me) || has(me, 'cust');
+    if (!(mayPay && canDel(me))) {
+      const was = Array.isArray(cur.pays) ? cur.pays : [], ids = new Set(was.map((x) => x && x.id)), got = Array.isArray(next.pays) ? next.pays : [];
+      const keep = clone(was).concat(mayPay ? got.filter((x) => x && typeof x === 'object' && !ids.has(x.id)) : []);
+      if (!same(keep, got)) { next = Object.assign({}, next, { pays: keep }); if (!keep.length) delete next.pays; blocked.push('change credit payments of ' + (cur.name || 'a customer')); }
+    }
     if (trusted(me) || has(me, 'cust')) return { doc: next, blocked };
     if ((+next.owed || 0) < (+cur.owed || 0) - 0.004) { blocked.push('lower what ' + (cur.name || 'a customer') + ' owes'); return { doc: Object.assign({}, next, { owed: cur.owed }), blocked }; }
     return { doc: next, blocked };

@@ -3,6 +3,7 @@
 A point-of-sale system for a small retail shop, in a single file (`index.html`). No build step.
 
 ## Features
+- **Payment history** (Receipts → Payment history): every payment by day, from sales, credit paid back, school fees (Tessa), refunds and supplier payments, with filters, totals by method, PDF and CSV. Credit payments are kept on the customer (`pays`) with method, reference and who recorded them; older ones are read from the activity trail.
 - Sales with receipts, split payments, discounts, refunds and editable receipts
 - Inventory with cost and sale prices, SKUs, stock history and expiry dates
 - **Shop stock** (green) and **Warehouse** (purple) pages are colour-coded with a band at the top saying where the stock is: on the shop shelves of the branch (what customers can buy) or in storage (sent to a shop before it can be sold)
