@@ -2,6 +2,7 @@
 
 Built from the Renatel Shop app. Many shops each run their own shop on one website.
 
+- **Payment history** (Receipts → Payment history): every payment by day, from sales, credit paid back, school fees (Tessa), refunds and supplier payments, with filters, totals by method, PDF and CSV. Credit payments are kept on the customer (`pays`) with method, reference and who recorded them; older ones are read from the activity trail.
 - `/` platform page: main page; `/register` create a shop (free to use); `/login` find your shop
 - `/<shop-link>` a shop's app, e.g. `/kofi-mart`. Staff log in there with name + password.
 - `/admin` platform admin: every shop, pause / open, notes

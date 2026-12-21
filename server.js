@@ -441,6 +441,10 @@ function limitData(base, inc, cur, P) {
     if (!cur) return inc;
     const m = Object.assign({}, inc);
     if (!(P.t.has('cust') || P.refund || P.edit || P.del) && (+inc.owed || 0) < (+cur.owed || 0) - 0.004) { m.owed = cur.owed; keep(m, cur, 'due'); } // only Customers staff can lower a balance
+    // credit payments already recorded stay as they are unless the person may delete; only Customers staff add them
+    const was = Array.isArray(cur.pays) ? cur.pays.filter((x) => x && typeof x === 'object') : [], ids = new Set(was.map((x) => x.id));
+    const add = P.t.has('cust') && Array.isArray(inc.pays) ? inc.pays.filter((x) => x && typeof x === 'object' && !ids.has(x.id)) : [];
+    if (!(P.del && P.t.has('cust'))) { if (was.length || add.length) m.pays = was.concat(add).sort((a, b) => (a.ts || 0) - (b.ts || 0)); else delete m.pays; }
     return m;
   }
   return inc;
