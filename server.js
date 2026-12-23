@@ -149,8 +149,12 @@ async function hostGet(id) {
 }
 
 // ---- copies in Supabase (through locked-down database functions) ----
-const sbOn = () => !!(process.env.SUPABASE_URL && process.env.SUPABASE_KEY && process.env.SUPABASE_BACKUP_TOKEN);
+// With DB_NAME, DB_USER and DB_PASSWORD set, the same functions run on the hosting's own MySQL (db.js) and Supabase is not used.
+// SUPABASE_BACKUP_TOKEN stays needed either way: logins, receipt links and invoice links are signed with it.
+const mysql = require('./db');
+const sbOn = () => !!(process.env.SUPABASE_BACKUP_TOKEN && (mysql.on() || (process.env.SUPABASE_URL && process.env.SUPABASE_KEY)));
 async function sbCall(fn, args, bodyRaw) {
+  if (mysql.on()) return mysql.call(fn, args);
   const url = process.env.SUPABASE_URL.replace(/\/+$/, '') + '/rest/v1/rpc/' + fn;
   const body = bodyRaw || JSON.stringify(Object.assign({ p_token: process.env.SUPABASE_BACKUP_TOKEN }, args));
   const r = await fetch(url, {
@@ -164,6 +168,7 @@ async function sbCall(fn, args, bodyRaw) {
   return text ? JSON.parse(text) : null;
 }
 function sbSave(dev, name, raw, digest, cnt) {
+  if (mysql.on()) return sbCall('site_backup_save', { p_device: dev, p_name: name, p_sha: digest, p_size: Buffer.byteLength(raw), p_counts: cnt, raw });
   // The shop data goes into the request as-is, so it is not parsed and encoded twice.
   const head = JSON.stringify({
     p_token: process.env.SUPABASE_BACKUP_TOKEN, p_device: dev, p_name: name, p_sha: digest,
@@ -376,7 +381,7 @@ async function sendEmail({ to, subject, text, html, attachments }) {
   });
   const t = await r.text();
   if (!r.ok) { console.error('mail send ' + r.status + ': ' + t.slice(0, 300)); throw new Error('The email could not be sent (' + r.status + ').'); }
-  console.log('email sent: "' + body.subject + '" to ' + to.map(maskEmail).join(', '));
+  console.log('email sent: "' + body.subject.replace(/\d{6}/g, '••••••') + '" to ' + to.map(maskEmail).join(', '));
   return true;
 }
 const mailCount = new Map(); // staff id -> {n, since}
@@ -680,4 +685,4 @@ http.createServer((req, res) => {
     res.writeHead(500, { 'Content-Type': 'text/plain' });
     res.end('The shop page is missing.');
   }
-}).listen(PORT, () => console.log('Renatel Shop running on port ' + PORT + (process.env.BACKUP_CODE ? ', online backup on' : ', online backup not set up')));
+}).listen(PORT, () => { console.log('Renatel Shop running on port ' + PORT + (process.env.BACKUP_CODE ? ', online backup on' : ', online backup not set up')); require('./copy').start(); });

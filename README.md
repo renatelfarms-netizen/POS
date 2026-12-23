@@ -66,3 +66,6 @@ To try it on your own computer: `npm start`, then open http://localhost:3000.
 ## Notes
 - No keys or secrets are stored in this repository.
 - Shop data is not stored here. It lives in the browser or in the shop database.
+
+## Database on Hostinger MySQL
+With `DB_NAME`, `DB_USER` and `DB_PASSWORD` set, `db.js` runs the same database functions on MySQL (tables `rs_*`, plus `site_secrets` shared with Tessa POS) and Supabase is not used. On the first start `copy.js` copies everything from Supabase (needs `PG_PASSWORD`, the Supabase database password), compares every record, and only then opens the shop; `PG_PASSWORD` can be removed afterwards. Keep `SUPABASE_BACKUP_TOKEN`: logins, receipt links and invoice links are signed with it. Tests: `test/app-test.js`, and `test/parity.js` (needs a local Postgres with `test/live.sql`).
