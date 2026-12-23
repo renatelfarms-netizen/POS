@@ -11,11 +11,25 @@ if (on) {
   if (!process.env.SUPABASE_BACKUP_TOKEN && process.env.DB_PASSWORD) process.env.SUPABASE_BACKUP_TOKEN = crypto.createHash('sha256').update('test-site:' + process.env.DB_PASSWORD).digest('hex'); // logins on the test site only
   module.exports.copy = () => copy(real);
 }
+// Tries the database login on each address and says what kind of problem it is. Never shows the password.
+async function probe(log) {
+  const pw = process.env.DB_PASSWORD, my = require('mysql2/promise'); if (!my.createConnection) return true;
+  if (/^\s|\s$/.test(pw)) log('DB_PASSWORD has a space at the start or end');
+  if (/^["'].*["']$/.test(pw)) log('DB_PASSWORD has quotes around it');
+  log('DB_PASSWORD is ' + (/^[A-Za-z0-9]+$/.test(pw) ? 'only letters and numbers' : 'not only letters and numbers') + (pw === process.env.PG_PASSWORD ? ', and the same as PG_PASSWORD' : ''));
+  let ok = false;
+  for (const host of [process.env.DB_HOST || '127.0.0.1', 'localhost', '::1']) {
+    try { const c = await my.createConnection({ host, port: +process.env.DB_PORT || 3306, user: process.env.DB_USER, password: pw, database: process.env.DB_NAME, connectTimeout: 8000 }); if (c.end) await c.end(); log('database login on ' + host + ': works'); if (!ok) { ok = true; if (host !== (process.env.DB_HOST || '127.0.0.1')) { process.env.DB_HOST = host; } } break; }
+    catch (e) { log('database login on ' + host + ': ' + (e.code || e.message)); }
+  }
+  return ok;
+}
 // Copies Supabase to MySQL once (migrate.js), when PG_URL and PG_PASSWORD are set. One server process does it; the lock goes away if that process stops.
 async function copy(real) {
   const db = require('./db'); if (!db.on() || !process.env.PG_URL) return;
   const log = (m) => console.log('copy: ' + m); let con, pg;
   try {
+    if (!(await probe(log))) return;
     await db.setup(); con = await db.getPool().getConnection();
     const [[l]] = await con.query("SELECT GET_LOCK('tessa_copy', 0) AS ok"); if (Number(l.ok) !== 1) return log('another server process is doing it');
     const [[done]] = await con.query("SELECT v FROM mt_kv WHERE k = 'round:copied'"); if (done) return log('already finished: ' + done.v);
