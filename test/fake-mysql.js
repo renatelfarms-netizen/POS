@@ -18,8 +18,8 @@ function exec(sql, args) {
 let chain = Promise.resolve(); // one transaction at a time
 const base = { execute: async (s, a) => exec(s, a), query: async (s, a) => exec(s, a) };
 const pool = Object.assign({}, base, { end: async () => {}, getConnection: async () => {
-  let free; const prev = chain; chain = new Promise((r) => (free = r)); await prev;
-  return Object.assign({}, base, { beginTransaction: async () => lite.exec('BEGIN'), commit: async () => lite.exec('COMMIT'), rollback: async () => lite.exec('ROLLBACK'), release: free, destroy: free });
+  let free = () => {}; // connections are shared; only transactions wait for each other
+  return Object.assign({}, base, { beginTransaction: async () => { const prev = chain; chain = new Promise((r) => (free = r)); await prev; lite.exec('BEGIN'); }, commit: async () => { lite.exec('COMMIT'); free(); }, rollback: async () => { lite.exec('ROLLBACK'); free(); }, release: () => {}, destroy: () => free() });
 } });
 const orig = Module._load;
 Module._load = function (n, ...r) { return n === 'mysql2/promise' ? { createPool: () => pool, createConnection: async () => pool } : orig.call(this, n, ...r); };
