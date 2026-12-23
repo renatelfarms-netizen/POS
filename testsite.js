@@ -32,7 +32,7 @@ async function copy(real) {
     if (!(await probe(log))) return;
     await db.setup(); con = await db.getPool().getConnection();
     const [[l]] = await con.query("SELECT GET_LOCK('tessa_copy', 0) AS ok"); if (Number(l.ok) !== 1) return log('another server process is doing it');
-    const [[done]] = await con.query("SELECT v FROM mt_kv WHERE k = 'round:copied'"); if (done) return log('already finished: ' + done.v);
+    const [[done]] = await con.query("SELECT v FROM mt_kv WHERE k = 'round:copied'"); if (done) { log('already finished: ' + done.v); return await require('./selftest')(db, (m) => console.log('self-test: ' + m)); }
     // The address from PG_URL; if that can't be read, this project's own session pooler (the address is not secret, the password is).
     // Values pasted into each other's box are put right. Only the kind of mistake is logged, never a value.
     let purl = process.env.PG_URL.trim(), ppw = (process.env.PG_PASSWORD || '').trim();
