@@ -1064,8 +1064,8 @@ async function behPage(req, res, code, rec) {
 // ---- messages from the platform admin to the shops ----
 let msgC = { at: 0, L: [] };
 async function allMsgs(fresh) { if (fresh || Date.now() - msgC.at > 20000) msgC = { at: Date.now(), L: await sbCall('mt_msg_list', { p_days: 90 }) }; return msgC.L; }
-// What this person sees: messages for their shop (or for all), for their role, sent after the shop opened.
-const msgsFor = (L, shop, st) => L.filter((m) => (!m.shops || m.shops.includes(shop.id)) && (m.who === 'all' || st.role === 'owner' || (m.who === 'managers' && st.role === 'manager')) && m.at >= (Date.parse(shop.created_at) || 0));
+// Only the shop's owner sees messages: those for their shop (or for all), sent after the shop opened.
+const msgsFor = (L, shop, st) => L.filter((m) => st.role === 'owner' && (!m.shops || m.shops.includes(shop.id)) && m.at >= (Date.parse(shop.created_at) || 0));
 const msgVer = (L) => sha(L.map((m) => m.id).join()).slice(0, 10);
 const MSG_KIND = new Set(['update', 'important', 'offer', 'greeting']);
 
@@ -1261,12 +1261,12 @@ async function platformApi(req, res, url) {
           let m; try { m = JSON.parse(await readBody(req)); } catch (e) { return send(res, 400, { error: 'Not valid data.' }); }
           if (m.del) { await sbCall('mt_msg_gone', { p_id: Math.trunc(+m.del) || 0 }); console.log('message #' + (Math.trunc(+m.del) || 0) + ' taken back'); }
           else {
-            const title = String(m.title || '').replace(/\s+/g, ' ').trim(), body = String(m.body || '').replace(/\r/g, '').trim(), who = ['all', 'managers', 'owner'].includes(m.who) ? m.who : 'all';
+            const title = String(m.title || '').replace(/\s+/g, ' ').trim(), body = String(m.body || '').replace(/\r/g, '').trim();
             if (!title || [...title].length > 80) return send(res, 400, { error: 'Type a title of up to 80 characters.' });
             if (!body || [...body].length > 1000) return send(res, 400, { error: 'Type a message of up to 1,000 characters.' });
             let to = null;
             if (m.shops !== 'all') { const have = new Set((await allShops(true)).map((x) => x.id)); to = [...new Set((Array.isArray(m.shops) ? m.shops : []).map(String))].filter((x) => have.has(x)); if (!to.length) return send(res, 400, { error: 'Choose at least one shop.' }); }
-            const r = await sbCall('mt_msg_add', { p_kind: MSG_KIND.has(m.kind) ? m.kind : 'update', p_title: title, p_body: body, p_shops: to, p_who: who, p_popup: m.popup !== false });
+            const r = await sbCall('mt_msg_add', { p_kind: MSG_KIND.has(m.kind) ? m.kind : 'update', p_title: title, p_body: body, p_shops: to, p_who: 'owner', p_popup: m.popup !== false });
             console.log('message #' + r.id + ' sent to ' + (to ? to.length + ' shop' + (to.length > 1 ? 's' : '') : 'all shops'));
           }
         }
