@@ -159,7 +159,7 @@ const sbOn = () => !!(process.env.SUPABASE_BACKUP_TOKEN && (mysql.on() || (proce
 // Per-shop database functions (schema.sql). Called inside a shop, the shop id is added automatically.
 const MT = { shop_db_pull: 'mt_db_pull', shop_db_get: 'mt_db_get', shop_db_put: 'mt_db_put', shop_db_del: 'mt_db_del', shop_ids: 'mt_ids', site_backup_save: 'mt_backup_save', site_backup_list: 'mt_backup_list', site_backup_get: 'mt_backup_get',
   shop_photo_put: 'mt_photo_put', shop_photo_get: 'mt_photo_get', web_acct_get: 'mt_acct_get', web_acct_put: 'mt_acct_put', web_acct_list: 'mt_acct_list', web_acct_del: 'mt_acct_del',
-  site_secret_get: 'mt_ssecret_get', site_secret_set: 'mt_ssecret_set', otp_set: 'mt_otp_set', otp_get: 'mt_otp_get', otp_mark: 'mt_otp_mark',
+  site_secret_get: 'mt_ssecret_get', site_secret_set: 'mt_ssecret_set', otp_set: 'mt_otp_set', otp_get: 'mt_otp_get', otp_mark: 'mt_otp_mark', otp_check: 'mt_otp_check',
   web_order_claim: 'mt_order_claim', web_stock_take: 'mt_stock_take', job_once: 'mt_job_once' };
 async function sbCall(fn, args, bodyRaw) {
   if (MT[fn]) {
@@ -563,14 +563,16 @@ function pwOK(p, stored) {
   }
   return Promise.resolve(eq(sha('renatel:' + p), stored));
 }
-const loginFails = new Map(); // ip and name -> {n, until}
 const hourHits = new Map();
 function hourly(key, max, win = 3600e3) { const h = hourHits.get(key) || { n: 0, at: Date.now() }; if (Date.now() - h.at > win) { h.n = 0; h.at = Date.now(); } h.n++; hourHits.set(key, h); return h.n <= max; }
 setInterval(() => { const t = Date.now(); for (const [k, v] of hourHits) if (t - v.at > 864e5) hourHits.delete(k); }, 3600e3).unref();
-function tooMany(key) { const f = loginFails.get(key); return f && f.until > Date.now() ? Math.ceil((f.until - Date.now()) / 60000) : 0; }
-function failed(key, max) { failedFor(key, max, 15 * 60000); }
-function failedFor(key, max, ms) { const f = loginFails.get(key) || { n: 0, until: 0 }; f.n++; if (f.n >= max) { f.until = Date.now() + ms; f.n = 0; } loginFails.set(key, f); }
-setInterval(() => { const t = Date.now(); for (const [k, v] of loginFails) if (v.until && v.until < t) loginFails.delete(k); }, 600000).unref();
+// Limits on wrong passwords and codes: kept in the database (mt_hit), so they hold when the server sleeps or runs twice.
+// lim(key, tries, window, closed for). take() counts a try and says how many minutes to wait (0 = go on).
+const MIN = 60000, lim = (k, max, win = 60 * MIN, lock = 15 * MIN) => ({ k, max, win, lock });
+const take = async (...keys) => Math.ceil((await sbCall('mt_hit', { p_keys: keys })) / MIN);
+const right = (clear, back) => sbCall('mt_unhit', { p_clear: clear, p_back: back }).catch((e) => console.error('limits', e.message));
+const waitText = (w) => (w > 90 ? Math.ceil(w / 60) + ' hours' : w + ' minute' + (w > 1 ? 's' : ''));
+const DBDOWN = 'Could not reach the shop database. Try again in a moment.';
 
 // Is the shop open? Paused shops can't log in. Their data is kept.
 const fdate = (t) => new Date(t).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
@@ -592,46 +594,45 @@ async function login(req, res) {
   let msg; try { msg = JSON.parse(await readBody(req)); } catch (e) { return send(res, 400, { error: 'Not valid data.' }); }
   const name = String(msg && msg.name || '').slice(0, 80), pw = String(msg && msg.password || '').slice(0, 200);
   if (!name || !pw) return send(res, 400, { error: 'Type your email and password.' });
-  const nk = SID() + ':name:' + nmz(name);
-  const wait = tooMany(ip) || tooMany(nk);
-  if (wait) return send(res, 429, { error: 'Too many wrong tries. Wait ' + wait + ' minute' + (wait > 1 ? 's' : '') + ', then try again.' });
   let shop; try { shop = await shopMain(true); } catch (e) { console.error('login', e.message); return send(res, 502, { error: 'Could not reach the shop database. Try again in a moment.' }); }
   if (!shop) return send(res, 404, { error: 'The shop has not been set up yet.', setup: true });
   const s = findStaff(shop.staff || [], name);
-  const sk = s ? 'ls:' + SID() + ':' + s.id : null; // per person, whichever name or email was typed
-  if (sk) { const w2 = tooMany(sk); if (w2) return send(res, 429, { error: 'Too many wrong tries. Wait ' + w2 + ' minute' + (w2 > 1 ? 's' : '') + ', then try again.' });
-    if ((dayFails.get(sk) || { n: 0 }).n >= 40 && Date.now() - dayFails.get(sk).at < 864e5) return send(res, 429, { error: 'Too many wrong passwords today for ' + s.name + '. Reset the password (Forgot password) or try again tomorrow.' }); }
+  const sk = s ? 'ls:' + SID() + ':' + s.id : SID() + ':name:' + nmz(name); // per person, whichever name or email was typed
+  let wait; try { wait = await take(lim(ip, 20), lim(sk, 6), lim('day:' + sk, 40, 864e5, 6 * 60 * MIN)); } catch (e) { console.error('login', e.message); return send(res, 502, { error: DBDOWN }); }
+  if (wait) return send(res, 429, { error: 'Too many wrong tries. Wait ' + waitText(wait) + ', or tap Forgot password.' });
   if (!s || !(await pwOK(pw, s.pin))) {
-    if (sk) { failed(sk, 6); const d = dayFails.get(sk), t = Date.now(); dayFails.set(sk, d && t - d.at < 864e5 ? { n: d.n + 1, at: d.at } : { n: 1, at: t }); }
-    console.log('login failed: ' + (s ? 'wrong password for ' + s.name : 'no staff member called "' + nmz(name) + '"'));
+    console.log('login failed: ' + (s ? 'wrong password for ' + s.name : 'no staff member with that name'));
     serverLog('Failed login', s ? 'wrong password · on ' + SITE : 'name not recognised: “' + name.slice(0, 40) + '” · on ' + SITE, s);
-    failed(ip, 20); failed(nk, 6); return send(res, 401, { error: 'That email and password don’t match. Check the email and try again.' }); }
+    return send(res, 401, { error: 'That email and password don’t match. Check the email and try again.' }); }
   if (isPaused(s)) { serverLog('Failed login', 'account is paused · on ' + SITE, s); return send(res, 423, { error: PAUSED_MSG(s) }); }
   if (s.locked) { serverLog('Failed login', 'account is locked · on ' + SITE, s); return send(res, 423, { error: s.name + '’s account is locked after too many wrong tries. Ask the owner or a manager to unlock it.' }); }
-  loginFails.delete(nk); loginFails.delete(sk); dayFails.delete(sk);
+  await right([sk, 'day:' + sk], [ip]);
   console.log('login ok: ' + s.name);
   const dev = cleanDev(msg.dev);
   return send(res, 200, { ok: true, token: makeToken(s.id, dev), sid: s.id, name: s.name, exp: Date.now() + SESSION_DAYS * 864e5 });
 }
-const dayFails = new Map(); // wrong passwords per person per day
 const rcNorm = (s) => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-const pwRule = (p, set) => (set && set.strongPw === false) ? (p.length < 4 ? 'Use at least 4 characters.' : '') : (p.length < 6 || !/[A-Za-z]/.test(p) || !/\d/.test(p) ? 'Use at least 6 characters with both letters and numbers, e.g. kofi2024.' : '');
+// Owners and managers: 8+ characters. Other staff: 6+ (or 4+ if the owner switched the rule off).
+const pwRule = (p, set, role) => { const top = role === 'owner' || role === 'manager', n = top ? 8 : 6; p = String(p);
+  if (!top && set && set.strongPw === false) return p.length < 4 ? 'Use at least 4 characters.' : '';
+  return p.length < n || !/[A-Za-z]/.test(p) || !/\d/.test(p) ? 'Use at least ' + n + ' characters with both letters and numbers.' : ''; };
 const mkHash = (p) => new Promise((ok, no) => { const salt = crypto.randomBytes(16).toString('hex'); crypto.pbkdf2(String(p), salt, 150000, 32, 'sha256', (e, k) => e ? no(e) : ok('p2$' + salt + '$' + k.toString('hex'))); });
 async function resetPw(req, res) {
   if (!sbOn()) return send(res, 503, { error: 'The shop database is not set up on the server yet.' });
-  const ip = 'rc:' + clientIp(req), sk = 'rcs:' + SID(), wait = tooMany(ip) || tooMany(sk); // per shop too: the IP header can be faked
-  if (wait) return send(res, 429, { error: 'Too many wrong codes. Wait ' + wait + ' minutes, then try again.' });
+  const ip = 'rc:' + clientIp(req), sk = 'rcs:' + SID(); // per shop too: the IP header can be faked
   let msg; try { msg = JSON.parse(await readBody(req)); } catch (e) { return send(res, 400, { error: 'Not valid data.' }); }
   const name = String(msg.name || '').slice(0, 80), code = rcNorm(msg.code), pw = String(msg.password || '').slice(0, 200);
   let shop; try { shop = await shopMain(true); } catch (e) { return send(res, 502, { error: 'Could not reach the shop database. Try again in a moment.' }); }
   if (!shop) return send(res, 404, { error: 'The shop has not been set up yet.' });
   const s = findStaff(shop.staff || [], name);
-  if (!s) return send(res, 400, { error: 'No staff member with that name. Type the name exactly as the owner added it.' });
-  if (!shop.set || !shop.set.rc) return send(res, 400, { error: 'This shop has no recovery code yet. Ask the owner.' });
-  if (!code || !(await pwOK('rc:' + code, shop.set.rc))) { console.log('reset failed: wrong recovery code for ' + s.name); serverLog('Failed recovery code', 'on ' + SITE, s); failed(ip, 5); failed(sk, 10); return send(res, 401, { error: 'That recovery code is not right.' }); }
-  const rule = pwRule(pw, shop.set); if (rule) return send(res, 400, { error: rule });
+  let wait; try { wait = await take(lim(ip, 5), lim(sk, 10)); } catch (e) { return send(res, 502, { error: DBDOWN }); }
+  if (wait) return send(res, 429, { error: 'Too many wrong codes. Wait ' + waitText(wait) + ', then try again.' });
+  // Only an owner can use the recovery code. The answer is the same for a wrong code, a wrong email and staff.
+  if (!s || s.role !== 'owner' || !shop.set || !shop.set.rc || !code || !(await pwOK('rc:' + code, shop.set.rc))) { console.log('reset failed: recovery code'); serverLog('Failed recovery code', 'on ' + SITE, s); return send(res, 401, { error: 'That email and recovery code don’t match. The code works for an owner of this shop only.' }); }
+  await right([sk], [ip]);
+  const rule = pwRule(pw, shop.set, s.role); if (rule) return send(res, 400, { error: rule });
   if (isPaused(s)) return send(res, 423, { error: PAUSED_MSG(s) });
-  await setPin(shop, s.id, pw);
+  await setPin(shop, s.id, pw); pwNotice(s, shop.set && shop.set.name);
   console.log('password reset with the recovery code: ' + s.name); serverLog('Password reset', 'with the shop recovery code · on ' + SITE, s);
   return send(res, 200, { ok: true, token: makeToken(s.id, cleanDev(msg.dev)), sid: s.id, name: s.name, exp: Date.now() + SESSION_DAYS * 864e5 });
 }
@@ -660,38 +661,68 @@ async function sendEmail({ to, subject, text, html, attachments }) {
   });
   const t = await r.text();
   if (!r.ok) { console.error('mail send ' + r.status + ': ' + t.slice(0, 300)); throw new Error('The email could not be sent (' + r.status + ').'); }
-  console.log('email sent: "' + body.subject + '" to ' + to.map(maskEmail).join(', '));
+  console.log('email sent: "' + body.subject.replace(/\d{6}/g, '••••••') + '" to ' + to.map(maskEmail).join(', '));
   return true;
 }
 const mailCount = new Map(); // staff id -> {n, since}
 function mailAllowed(key) { const m = mailCount.get(key) || { n: 0, since: Date.now() }; if (Date.now() - m.since > 3600e3) { m.n = 0; m.since = Date.now(); } m.n++; mailCount.set(key, m); return m.n <= 40; }
 async function setPin(shop, sid, pw) {
   const main = JSON.parse(JSON.stringify(shop)), t = main.staff.find((x) => x.id === sid);
-  t.pin = await mkHash(pw); t.fails = 0; t.nextTry = 0; t.locked = false; t.mustChange = false; delete t.rst; t.pwAt = Date.now(); delete t.pwDev; delete t.pwIat; dayFails.delete('ls:' + SID() + ':' + t.id); loginFails.delete('ls:' + SID() + ':' + t.id);
+  t.pin = await mkHash(pw); t.fails = 0; t.nextTry = 0; t.locked = false; t.mustChange = false; delete t.rst; t.pwAt = Date.now(); delete t.pwDev; delete t.pwIat;
   await sbCall('shop_db_put', { p_col: 'shop', p_id: 'main', p_data: main }); scClear();
+  const k = 'ls:' + SID() + ':' + t.id; await right([k, 'day:' + k], []);
+}
+// Tells the person that their password was changed (email if there is one, else SMS). Never holds up the reset.
+function pwNotice(st, shopName) {
+  const at = new Date().toLocaleString('en-GB', { timeZone: 'Africa/Accra', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }), where = shopName || PLATFORM;
+  const text = 'Your ' + PLATFORM + ' password for ' + where + ' was changed on ' + at + '. If this was not you, reset it now at ' + SITE + '/login and tell the shop owner.';
+  (async () => {
+    if (emailOK(st.email)) await sendEmail({ to: [st.email], subject: PLATFORM + ' - your password was changed', text: 'Hello ' + st.name + ',\n\n' + text + '\n\n-- \n' + PLATFORM });
+    else if (gPhone(st.phone) && await smsUp()) await sharedSend(gPhone(st.phone), text);
+  })().catch((e) => console.log('password notice: ' + e.message));
+}
+// The platform's own SMS account (admin page): used for reset codes from the login page.
+const SMS_API = process.env.USMS_API || 'https://webapp.usmsgh.com/api';
+const gPhone = (v) => { let d = String(v || '').replace(/\D/g, ''); if (d.startsWith('233') && d.length === 12) d = '0' + d.slice(3); else if (d.length === 9) d = '0' + d; return /^0\d{9}$/.test(d) ? d : ''; };
+async function smsApi(p, token, body) {
+  const r = await fetch(SMS_API + p, { method: body ? 'POST' : 'GET', headers: { Authorization: 'Bearer ' + token, Accept: 'application/json', 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(15000) });
+  const j = await r.json().catch(() => ({})); if (!r.ok || (j.status && j.status !== 'success')) throw new Error(j.message || 'USMS-GH answered ' + r.status); return j;
+}
+// Can codes be texted right now? Needs the shared account switched on, with credit left. Asked at most every 5 minutes.
+let smsOkC = { at: 0, ok: false };
+async function smsUp() {
+  if (Date.now() - smsOkC.at < 5 * MIN) return smsOkC.ok;
+  let ok = false;
+  try { const c = await sharedCfg(false);
+    if (c && c.on && c.token && c.sender) { const j = await smsApi('/balance', c.token), b = j.data && (j.data.remaining_balance ?? j.data.balance), n = parseFloat(String(b ?? '').replace(/[^\d.]/g, '')); ok = Number.isFinite(n) && n >= 5; } }
+  catch (e) { console.log('sms balance: ' + e.message); }
+  smsOkC = { at: Date.now(), ok }; return ok;
+}
+async function sharedSend(ph, text) {
+  const c = await sharedCfg(false); if (!c || !c.on || !c.token || !c.sender) throw new Error('SMS is not set up.');
+  try { return await smsApi('/sms/send', c.token, { recipient: '233' + ph.slice(1), sender_id: c.sender, type: 'plain', message: text }); }
+  catch (e) { smsOkC = { at: Date.now(), ok: false }; throw e; }
 }
 // Forgot password: a 6-digit code is sent by SMS to the phone on the staff record (or by email if chosen / no SMS).
 // Codes are kept as hashes in Supabase (one-time codes of this shop) so every server process can check them.
 async function resetCode(req, res) {
   if (!sbOn()) return send(res, 503, { error: 'The shop database is not set up on the server yet.' });
-  const ip = 'em:' + clientIp(req), wait = tooMany(ip);
-  if (wait) return send(res, 429, { error: 'Too many tries. Wait ' + wait + ' minutes, then try again.' });
+  const ip = 'em:' + clientIp(req);
   let msg; try { msg = JSON.parse(await readBody(req)); } catch (e) { return send(res, 400, { error: 'Not valid data.' }); }
   let shop; try { shop = await shopMain(true); } catch (e) { return send(res, 502, { error: 'Could not reach the shop database. Try again in a moment.' }); }
   const s = shop && findStaff(shop.staff || [], String(msg.name || '').slice(0, 80));
-  if (!s) { failed(ip, 10); return send(res, 400, { error: 'No staff account has that email. Use the email on your account.' }); }
-  if (isPaused(s)) return send(res, 423, { error: PAUSED_MSG(s) });
+  const same = () => send(res, 200, { ok: true, via: msg.via === 'sms' ? 'sms' : 'email', to: 'the contact on the account' }); // the same answer when nothing can be sent, so strangers learn nothing
+  let wait; try { wait = await take(lim(ip, 10, 15 * MIN), ...(s ? [lim('rcsend:' + SID() + ':' + s.id, 6), lim('rcsendd:' + SID() + ':' + s.id, 12, 864e5, 6 * 60 * MIN)] : [])); } catch (e) { return send(res, 502, { error: DBDOWN }); }
+  if (wait) return send(res, 429, { error: 'Too many tries. Wait ' + waitText(wait) + ', then try again.' });
+  if (!s || isPaused(s)) return same();
   const st = store(), nm = (shop.set && shop.set.name) || PLATFORM, ph = st.normPhone(s.phone), smsOk = !!ph && await st.smsReady().catch(() => false);
   const via = msg.via === 'email' ? 'email' : msg.via === 'sms' ? 'sms' : (smsOk ? 'sms' : 'email');
-  if (via === 'sms' && !smsOk) return send(res, 400, { error: ph ? 'SMS codes are not set up for this shop yet. Choose “Email me a code” or the recovery code.' : 'No phone number is saved for ' + s.name + '. Choose “Email me a code”, or ask the owner.' });
-  if (via === 'email' && !emailOK(s.email)) return send(res, 400, { error: 'No email is saved for ' + s.name + '.' + (smsOk ? ' Choose “Text me a code” instead.' : ' Use the recovery code, or ask the owner or a manager.') });
-  if (!hourly('rcsend:' + SID() + ':' + s.id, 6) || !hourly('rcsendd:' + SID() + ':' + s.id, 12, 864e5)) return send(res, 429, { error: 'Too many codes for ' + s.name + ' this hour. Try again later, or use the recovery code.' });
+  if ((via === 'sms' && !smsOk) || (via === 'email' && !emailOK(s.email))) return same();
   let code; try { code = await st.otpIssue('staff:' + s.id); } catch (e) { return send(res, e.code || 502, { error: e.message }); }
-  failed(ip, 10);
   try {
     if (via === 'sms') await st.sendSms(ph, st.otpSms(nm, code), { free: true }); // reset codes are never blocked by the SMS allowance
     else await sendEmail({ to: [s.email], subject: nm + ' - password reset code: ' + code,
-      text: 'Hello ' + s.name + ',\n\nSomeone asked to reset your password for ' + nm + '. Your reset code is:\n\n    ' + code + '\n\nIt expires in 15 minutes. If this wasn’t you, ignore this email and tell the shop owner.\n\n-- \n' + PLATFORM });
+      text: 'Hello ' + s.name + ',\n\nSomeone asked to reset your password for ' + nm + '. Your reset code is:\n\n    ' + code + '\n\nIt expires in 10 minutes. If this wasn’t you, ignore this email and tell the shop owner.\n\n-- \n' + PLATFORM });
   } catch (e) { await sbCall('otp_mark', { p_k: 'staff:' + s.id, p_try: false }).catch(() => {}); console.log('reset code ' + via + ': ' + e.message); return send(res, 502, { error: 'The code could not be sent' + (via === 'sms' ? ' by SMS' : ' by email') + '. Try again, or use the recovery code.' }); }
   const to = via === 'sms' ? ph.slice(0, 3) + '•••' + ph.slice(-3) : maskEmail(s.email);
   serverLog('Reset code ' + (via === 'sms' ? 'sent by SMS' : 'emailed'), 'to ' + to, s);
@@ -702,14 +733,14 @@ async function resetByEmail(req, res) {
   let shop; try { shop = await shopMain(true); } catch (e) { return send(res, 502, { error: 'Could not reach the shop database. Try again in a moment.' }); }
   const s = shop && findStaff(shop.staff || [], String(msg.name || '').slice(0, 80));
   if (!s) return send(res, 400, { error: 'That code has expired or was never sent. Send a new code.' });
-  const pw = String(msg.password || '').slice(0, 200), rule = pwRule(pw, shop.set);
+  const pw = String(msg.password || '').slice(0, 200), rule = pwRule(pw, shop.set, s.role);
   if (rule) return send(res, 400, { error: rule });
   const r = await store().otpCheck('staff:' + s.id, msg.code);
   if (r === 'expired') return send(res, 400, { error: 'That code has expired or was never sent. Send a new code.' });
   if (r === 'locked') return send(res, 429, { error: 'Too many wrong codes. Send a new code.' });
   if (r !== 'ok') { serverLog('Failed reset code', r + ' tries left · on ' + SITE, s); return send(res, 401, { error: r > 0 ? 'That code is not right. ' + r + (r === 1 ? ' try' : ' tries') + ' left.' : 'That code is not right, and that was the last try. Send a new code.' }); }
   if (isPaused(s)) return send(res, 423, { error: PAUSED_MSG(s) });
-  await setPin(shop, s.id, pw);
+  await setPin(shop, s.id, pw); pwNotice(s, shop.set && shop.set.name);
   console.log('password reset by code: ' + s.name); serverLog('Password reset', 'with a one-time code · on ' + SITE, s);
   return send(res, 200, { ok: true, token: makeToken(s.id, cleanDev(msg.dev)), sid: s.id, name: s.name, exp: Date.now() + SESSION_DAYS * 864e5 });
 }
@@ -718,7 +749,8 @@ async function resetApprove(req, res) {
   if (!sbOn()) return send(res, 503, { error: 'The shop database is not set up on the server yet.' });
   const ip = 'ap:' + clientIp(req);
   let m; try { m = JSON.parse(await readBody(req)); } catch (e) { return send(res, 400, { error: 'Not valid data.' }); }
-  const ak = 'apa:' + SID() + ':' + nmz(String(m && m.approver || '').slice(0, 80)), wait = tooMany(ip) || tooMany(ak); // per approver too: the IP header can be faked
+  const ak = 'apa:' + SID() + ':' + nmz(String(m && m.approver || '').slice(0, 80)); // per approver too: the IP header can be faked
+  let wait; try { wait = await take(lim(ip, 6), lim(ak, 6)); } catch (e) { return send(res, 502, { error: DBDOWN }); }
   if (wait) return send(res, 429, { error: 'Too many tries. Wait ' + wait + ' minute' + (wait > 1 ? 's' : '') + ', then try again.' });
   const pw = String(m.password || '').slice(0, 200), aPw = String(m.approverPassword || '').slice(0, 200);
   let shop; try { shop = await shopMain(true); } catch (e) { return send(res, 502, { error: 'Could not reach the shop database. Try again in a moment.' }); }
@@ -726,12 +758,13 @@ async function resetApprove(req, res) {
   const target = findStaff(shop.staff || [], String(m.name || '').slice(0, 80));
   const appr = findStaff(shop.staff || [], String(m.approver || '').slice(0, 80));
   if (!target) return send(res, 400, { error: 'No staff member with that name.' });
-  if (!appr || appr.locked || !(await pwOK(aPw, appr.pin))) { failed(ip, 6); failed(ak, 6); serverLog('Failed approval', 'wrong approver password · on ' + SITE, appr || null); return send(res, 401, { error: 'That approver name and password don’t match.' }); }
+  if (!appr || appr.locked || !(await pwOK(aPw, appr.pin))) { serverLog('Failed approval', 'wrong approver password · on ' + SITE, appr || null); return send(res, 401, { error: 'That approver name and password don’t match.' }); }
+  await right([ak], [ip]);
   const canApprove = appr.id !== target.id && (appr.role === 'owner' || (appr.role === 'manager' && !['owner', 'manager'].includes(target.role)));
   if (!canApprove) return send(res, 403, { error: appr.name + ' can’t approve this reset.' });
   if (isPaused(target)) return send(res, 423, { error: PAUSED_MSG(target) });
-  const rule = pwRule(pw, shop.set); if (rule) return send(res, 400, { error: rule });
-  await setPin(shop, target.id, pw);
+  const rule = pwRule(pw, shop.set, target.role); if (rule) return send(res, 400, { error: rule });
+  await setPin(shop, target.id, pw); pwNotice(target, shop.set && shop.set.name);
   serverLog('Password reset', 'approved by ' + appr.name + ' · on ' + SITE, target);
   return send(res, 200, { ok: true, name: target.name, token: makeToken(target.id, cleanDev(m.dev)), sid: target.id, exp: Date.now() + SESSION_DAYS * 864e5 });
 }
@@ -786,12 +819,12 @@ async function api(req, res, url) {
   if (req.method === 'POST' && url === '/api/verify') {
     let msg; try { msg = JSON.parse(await readBody(req)); } catch (e) { return send(res, 400, { error: 'Not valid data.' }); }
     const sid = Number(msg && msg.sid), pw = String(msg && msg.password || '').slice(0, 200);
-    const vk = 'vf:' + SID() + ':' + sid, wait = tooMany(vk); // per account: the IP header can be faked
+    const vk = 'vf:' + SID() + ':' + sid; let wait; try { wait = await take(lim(vk, 6)); } catch (e) { return send(res, 502, { error: DBDOWN }); } // per account: the IP header can be faked
     if (wait) return send(res, 429, { error: 'Too many wrong tries. Wait ' + wait + ' minute' + (wait > 1 ? 's' : '') + ', then try again.' });
     let shop; try { shop = await shopMain(false); } catch (e) { return send(res, 502, { error: 'Could not reach the shop database.' }); }
     const s = shop && (shop.staff || []).find((x) => x.id === sid);
-    if (!s || s.locked || isPaused(s) || !(await pwOK(pw, s.pin))) { failed(vk, 6); return send(res, 401, { error: 'That password is not right.' }); }
-    loginFails.delete(vk); return send(res, 200, { ok: true, name: s.name });
+    if (!s || s.locked || isPaused(s) || !(await pwOK(pw, s.pin))) return send(res, 401, { error: 'That password is not right.' });
+    await right([vk], []); return send(res, 200, { ok: true, name: s.name });
   }
   // Restoring or listing backups: shop code, or the owner / a manager logged in.
   const canRestore = who.code || ['owner', 'manager'].includes(who.staff.role);
@@ -978,7 +1011,7 @@ async function signup(req, res) {
   if (slug.split('-').some((w) => OFFICIAL.has(w)) || /^tessa(pos)?(-|$)/.test(slug)) return send(res, 400, { error: 'That shop link looks like an official ' + PLATFORM + ' or payment page. Choose a link with your shop’s own name.', f: 'slug' });
   if (owner.length < 2) return send(res, 400, { error: 'Type your full name.', f: 'ownerName' });
   if (!emailOK(email)) return send(res, 400, { error: 'Type a valid email address. Password reset codes are sent there.', f: 'email' });
-  const rule = pwRule(pw, {}); if (rule) return send(res, 400, { error: rule, f: 'password' });
+  const rule = pwRule(pw, {}, 'owner'); if (rule) return send(res, 400, { error: rule, f: 'password' });
   if (!signupAllowed(clientIp(req)) || !hourly('signup:all', 40)) return send(res, 429, { error: 'Too many new shops from this connection. Try again in an hour.' });
   let rec;
   try { rec = await sbCall('mt_shop_create', { p_slug: slug, p_name: name, p_owner: owner, p_email: email, p_phone: phone, p_trial_days: 365 }); }
@@ -1035,52 +1068,79 @@ async function emailLogin(req, res) {
   const email = emNorm(m.email).slice(0, 120), pw = String(m.password || '').slice(0, 200);
   if (!emailOK(email)) return send(res, 400, { error: 'Type your email address.', f: 'em' });
   if (!pw) return send(res, 400, { error: 'Type your password.', f: 'pw' });
-  const ik = 'eli:' + clientIp(req), ek = 'ele:' + email, w = tooMany(ik) || tooMany(ek);
-  if (w) return send(res, 429, { error: 'Too many wrong tries. Wait ' + w + ' minute' + (w > 1 ? 's' : '') + ', then try again.' });
-  { const d = dayFails.get(ek); if (d && d.n >= 40 && Date.now() - d.at < 864e5) return send(res, 429, { error: 'Too many wrong passwords today for this email. Reset the password (Forgot password) or try again tomorrow.' }); }
+  const ik = 'eli:' + clientIp(req), ek = 'ele:' + email; let w;
+  try { w = await take(lim(ik, 20), lim(ek, 6), lim('day:' + ek, 40, 864e5, 6 * 60 * MIN)); } catch (e) { console.error('email login', e.message); return send(res, 502, { error: 'Could not reach the database. Try again in a moment.' }); }
+  if (w) return send(res, 429, { error: 'Too many wrong tries. Wait ' + waitText(w) + ', or tap Forgot password.' });
   let M; try { M = await byEmail(email, true); } catch (e) { console.error('email login', e.message); return send(res, 502, { error: 'Could not reach the database. Try again in a moment.' }); }
   const ok = [];
   for (const x of M) if (await pwOK(pw, x.staff.pin)) ok.push(x);
-  if (!ok.length) { failed(ik, 20); failed(ek, 6); { const d = dayFails.get(ek), t = Date.now(); dayFails.set(ek, d && t - d.at < 864e5 ? { n: d.n + 1, at: d.at } : { n: 1, at: t }); } return send(res, 401, { error: 'That email and password don’t match. Check them and try again.' }); }
+  if (!ok.length) return send(res, 401, { error: 'That email and password don’t match. Check them and try again.' });
+  await right([ek, 'day:' + ek], [ik]);
   const open = ok.filter((x) => planState(x.shop) !== 'suspended' && !x.staff.locked && !isPaused(x.staff));
   if (!open.length) { const x = ok[0]; return send(res, 403, { error: isPaused(x.staff) ? PAUSED_MSG(x.staff) : x.staff.locked ? 'Your account in ' + x.shop.name + ' is locked after too many wrong tries. Ask the owner or a manager to unlock it.' : x.shop.name + ' has been paused. Contact ' + PLATFORM + ' to open it again. All your data is kept safe.' }); }
-  loginFails.delete(ek); dayFails.delete(ek);
   for (const x of open) ctx.run({ shop: x.shop }, () => serverLog('Logged in with email', 'on ' + SITE + ' login page', x.staff));
   return send(res, 200, { ok: true, shops: open.map((x) => sess(x.shop, x.staff, m.dev)) });
 }
-// Forgot password: a 6-digit code goes to the email; the new password is set on every account with that email.
-const emailCodes = new Map();
+// Forgot password (login page): type an email OR a phone number, get a 6-digit code there, choose a new password.
+// Safety rule: the code only ever goes to the exact email or number that was typed, and only accounts holding that same
+// contact can be reset with it. (Never "email typed, code to the phone on file": anyone can add an email to a shop of their own.)
+const resetId = (v) => { v = String(v || '').trim().slice(0, 120); if (v.includes('@')) { const e = emNorm(v); return emailOK(e) ? { t: 'email', v: e } : null; } const p = gPhone(v); return p ? { t: 'phone', v: p } : null; };
+async function byContact(id) {
+  if (id.t === 'email') return byEmail(id.v, true);
+  const out = [];
+  for (const sh of await allShops(true)) { const main = await ctx.run({ shop: sh }, () => shopMain(true)).catch(() => null);
+    for (const st of (main && main.staff) || []) if (gPhone(st.phone) === id.v) out.push({ shop: sh, staff: st }); }
+  return out;
+}
+const RSHOP = 'platform', rKey = (id) => 'pw:' + sha(id.t + ':' + id.v), rHash = (id, code) => sha('erst:' + rKey(id) + ':' + String(code || '').replace(/\D/g, ''));
+const personOf = (x) => (emNorm(x.staff.email) || x.shop.id + ':' + x.staff.id);
 async function emailResetCode(req, res) {
   let m; try { m = JSON.parse(await readBody(req)); } catch (e) { return send(res, 400, { error: 'Not valid data.' }); }
-  const email = emNorm(m.email).slice(0, 120); if (!emailOK(email)) return send(res, 400, { error: 'Type your email address.' });
-  const ik = 'erc:' + clientIp(req); if (tooMany(ik)) return send(res, 429, { error: 'Too many tries. Wait a few minutes.' }); failed(ik, 10);
-  if (!hourly('ercd:' + email, 10, 864e5)) return send(res, 429, { error: 'Too many codes for this email today. Try again tomorrow.' });
-  const prev = emailCodes.get(email); if (prev && Date.now() - prev.sent < 60000) return send(res, 429, { error: 'A code was sent less than a minute ago. Check your email (and spam).' });
-  let M; try { M = await byEmail(email, true); } catch (e) { return send(res, 502, { error: 'Could not reach the database. Try again in a moment.' }); }
-  if (M.length) {
-    const code = String(100000 + crypto.randomInt(900000));
-    emailCodes.set(email, { h: sha('erst:' + code), exp: Date.now() + 15 * 60000, tries: 0, sent: Date.now() });
-    const shops = [...new Set(M.map((x) => x.shop.name))].join(', ');
-    try { await sendEmail({ to: [email], subject: PLATFORM + ' - password reset code: ' + code, text: 'Hello,\n\nSomeone asked to reset the password for ' + email + ' (' + shops + '). Your reset code is:\n\n    ' + code + '\n\nIt expires in 15 minutes. If this wasn’t you, ignore this email.\n\n-- \n' + PLATFORM }); }
-    catch (e) { emailCodes.delete(email); return send(res, 502, { error: 'The code email could not be sent. Try again in a moment.' }); }
-    for (const x of M) ctx.run({ shop: x.shop }, () => serverLog('Reset code emailed', 'to ' + maskEmail(email) + ' from the login page', x.staff));
-  }
-  // Same answer either way, so the page never tells strangers which emails have accounts.
-  return send(res, 200, { ok: true, to: maskEmail(email) });
+  const id = resetId(m.id || m.email); if (!id) return send(res, 400, { error: 'Type your email or your phone number, e.g. 0241234567.' });
+  if (id.t === 'phone' && !(await smsUp())) return send(res, 400, { error: 'We can’t send texts right now. Use your email instead, or ask your shop owner to reset your password.', nosms: true });
+  const k = id.t + ':' + id.v; let w;
+  try {
+    w = await take(lim('rc1:' + k, 1, MIN, MIN)); if (w) return send(res, 429, { error: 'A code was sent less than a minute ago. Wait a minute before asking again.' });
+    w = await take(lim('rcip:' + clientIp(req), 10, 15 * MIN), lim('rcd:' + k, 8, 864e5, 6 * 60 * MIN), ...(id.t === 'phone' ? [lim('rcsms:all', 150, 864e5, 60 * MIN)] : []));
+  } catch (e) { console.error('reset code', e.message); return send(res, 502, { error: 'Could not reach the database. Try again in a moment.' }); }
+  if (w) return send(res, 429, { error: 'Too many codes. Wait ' + waitText(w) + ', then try again.' });
+  // Answered before looking anything up: the answer and its speed are the same whether or not there is an account.
+  send(res, 200, { ok: true, via: id.t === 'phone' ? 'sms' : 'email' });
+  try {
+    const M = (await byContact(id)).filter((x) => !isPaused(x.staff)); if (!M.length) return;
+    const code = String(crypto.randomInt(1000000)).padStart(6, '0');
+    await sbCall('mt_otp_set', { p_shop: RSHOP, p_k: rKey(id), p_h: rHash(id, code), p_minutes: 10 });
+    if (id.t === 'phone') await sharedSend(id.v, PLATFORM + ': your password reset code is ' + code + '. It expires in 10 minutes. Never share this code with anyone.');
+    else await sendEmail({ to: [id.v], subject: PLATFORM + ' - password reset code: ' + code, text: 'Hello,\n\nSomeone asked to reset the password for ' + id.v + ' (' + [...new Set(M.map((x) => x.shop.name))].join(', ') + '). Your reset code is:\n\n    ' + code + '\n\nIt expires in 10 minutes. Never share it: ' + PLATFORM + ' will never ask you for it. If this wasn’t you, ignore this email.\n\n-- \n' + PLATFORM });
+    for (const x of M) ctx.run({ shop: x.shop }, () => serverLog('Reset code sent', 'to ' + (id.t === 'phone' ? id.v.slice(0, 3) + '•••' + id.v.slice(-3) : maskEmail(id.v)) + ' from the login page', x.staff));
+  } catch (e) { console.error('reset code ' + id.t + ': ' + e.message); }
 }
 async function emailReset(req, res) {
   let m; try { m = JSON.parse(await readBody(req)); } catch (e) { return send(res, 400, { error: 'Not valid data.' }); }
-  const email = emNorm(m.email).slice(0, 120), rc = emailCodes.get(email), pw = String(m.password || '').slice(0, 200);
-  if (!rc || rc.exp < Date.now()) return send(res, 400, { error: 'That code has expired or was never sent. Send a new code.' });
-  if (rc.tries >= 5) { emailCodes.delete(email); return send(res, 429, { error: 'Too many wrong codes. Send a new code.' }); }
-  if (sha('erst:' + String(m.code || '').replace(/\D/g, '')) !== rc.h) { rc.tries++; return send(res, 401, { error: 'That code is not right. ' + (5 - rc.tries) + ' tries left.' }); }
-  const rule = pwRule(pw, {}); if (rule) return send(res, 400, { error: rule });
-  const M = (await byEmail(email, true)).filter((x) => !isPaused(x.staff));
-  if (!M.length) return send(res, 423, { error: 'This account is paused by the owner. Speak to the owner to have it resumed.' });
-  for (const x of M) await ctx.run({ shop: x.shop }, async () => { const main = await shopMain(true); await setPin(main, x.staff.id, pw); serverLog('Password reset', 'with a code emailed to ' + maskEmail(email) + ' · login page', x.staff); });
-  emailCodes.delete(email);
-  const open = M.filter((x) => planState(x.shop) !== 'suspended');
-  return send(res, 200, { ok: true, shops: open.map((x) => sess(x.shop, Object.assign({}, x.staff, { locked: false }), m.dev)) });
+  const id = resetId(m.id || m.email), pw = String(m.password || '').slice(0, 200), EXP = 'That code has expired or was never sent. Send a new code.';
+  if (!id) return send(res, 400, { error: 'Type your email or your phone number.' });
+  const check = (use) => sbCall('mt_otp_check', { p_shop: RSHOP, p_k: rKey(id), p_h: rHash(id, m.code), p_use: use });
+  try {
+    const w = await take(lim('rtry:' + clientIp(req), 40)); if (w) return send(res, 429, { error: 'Too many tries. Wait ' + waitText(w) + ', then try again.' });
+    const r = await check(false);
+    if (r === 'expired') return send(res, 400, { error: EXP });
+    if (r === 'locked') return send(res, 429, { error: 'Too many wrong codes. Send a new code.' });
+    if (r !== 'ok') return send(res, 401, { error: r > 0 ? 'That code is not right. ' + r + (r === 1 ? ' try' : ' tries') + ' left.' : 'That code is not right, and that was the last try. Send a new code.' });
+    let M = (await byContact(id)).filter((x) => !isPaused(x.staff)); if (!M.length) return send(res, 400, { error: EXP });
+    // One phone can be on several people's records: reset only the person who is chosen, never all of them.
+    const people = [...new Set(M.map(personOf))];
+    if (people.length > 1) {
+      const pick = String(m.pick || ''), P = M.find((x) => x.shop.id + ':' + x.staff.id === pick);
+      if (!P) return send(res, 200, { ok: true, choose: people.map((p) => { const x = M.find((y) => personOf(y) === p); return { pick: x.shop.id + ':' + x.staff.id, staff: x.staff.name, role: x.staff.role, name: x.shop.name }; }) });
+      M = M.filter((x) => personOf(x) === personOf(P));
+    }
+    const top = M.find((x) => ['owner', 'manager'].includes(x.staff.role)), rule = pwRule(pw, {}, (top || M[0]).staff.role); if (rule) return send(res, 400, { error: rule, f: 'pw' }); // the code still works
+    if ((await check(true)) !== 'ok') return send(res, 400, { error: EXP });
+    for (const x of M) await ctx.run({ shop: x.shop }, async () => { await setPin(await shopMain(true), x.staff.id, pw); serverLog('Password reset', 'with a code sent to ' + (id.t === 'phone' ? 'their phone' : maskEmail(id.v)) + ' · login page', x.staff); });
+    if (emNorm(M[0].staff.email)) { const e = 'ele:' + emNorm(M[0].staff.email); await right([e, 'day:' + e], []); }
+    pwNotice(M[0].staff, M.map((x) => x.shop.name).join(', '));
+    return send(res, 200, { ok: true, shops: M.filter((x) => planState(x.shop) !== 'suspended').map((x) => sess(x.shop, Object.assign({}, x.staff, { locked: false }), m.dev)) });
+  } catch (e) { console.error('reset', e.message); return send(res, 502, { error: 'Could not reach the database. Try again in a moment.' }); }
 }
 
 // ---- admin: read-only view of a shop ----
@@ -1144,24 +1204,25 @@ async function platformApi(req, res, url) {
   }
   if (req.method === 'POST' && url === '/api/platform/signup') return signup(req, res);
   if (req.method === 'POST' && url === '/api/platform/login') return emailLogin(req, res);
+  if (req.method === 'GET' && url === '/api/platform/reset/ways') return send(res, 200, { sms: await smsUp() });
   if (req.method === 'POST' && url === '/api/platform/reset/code') return emailResetCode(req, res);
   if (req.method === 'POST' && url === '/api/platform/reset') return emailReset(req, res);
   if (req.method === 'POST' && url === '/api/platform/admin/login') {
-    const k = 'adm:' + clientIp(req), w = tooMany(k) || tooMany('adm:all'); if (w) return send(res, 429, { error: 'Too many wrong tries. Wait ' + w + ' minutes.' });
+    const k = 'adm:' + clientIp(req); let w; try { w = await take(lim(k, 6), lim('adm:all', 30, 15 * MIN, 5 * MIN)); } catch (e) { return send(res, 503, { error: 'Could not check the password right now. Try again in a moment.' }); } if (w) return send(res, 429, { error: 'Too many wrong tries. Wait ' + w + ' minutes.' });
     let m; try { m = JSON.parse(await readBody(req)); } catch (e) { return send(res, 400, { error: 'Not valid data.' }); }
     let hk; try { hk = await adminHash(true); } catch (e) { return send(res, 503, { error: 'Could not check the password right now. Try again in a moment.' }); }
     if (!hk && !process.env.PLATFORM_ADMIN_PASSWORD) return send(res, 503, { error: 'Set PLATFORM_ADMIN_PASSWORD on the server first.' });
-    if (!(await adminPwOK(String(m.password || '').slice(0, 200)))) { failed(k, 6); failedFor('adm:all', 30, 2 * 60000); return send(res, 401, { error: 'Wrong admin password.' }); }
-    loginFails.delete(k); return send(res, 200, { ok: true, token: adminToken() });
+    if (!(await adminPwOK(String(m.password || '').slice(0, 200)))) return send(res, 401, { error: 'Wrong admin password.' });
+    await right([k], ['adm:all']); return send(res, 200, { ok: true, token: adminToken() });
   }
   if (url.startsWith('/api/platform/admin/')) {
     if (!(await adminOK(req))) return send(res, 401, { error: 'Log in as admin again.' });
     if (req.method === 'GET' && url === '/api/platform/admin/whoami') return send(res, 200, { forwardedFor: String(req.headers['x-forwarded-for'] || ''), realIpHeader: String(req.headers['x-real-ip'] || ''), socket: String(req.socket.remoteAddress || ''), usedIp: clientIp(req), hops: process.env.TRUST_PROXY_HOPS || '(not set)' });
     if (req.method === 'POST' && url === '/api/platform/admin/password') {
-      const k = 'admpw:' + clientIp(req), w = tooMany(k); if (w) return send(res, 429, { error: 'Too many wrong tries. Wait ' + w + ' minutes.' });
+      const k = 'admpw:' + clientIp(req); let w; try { w = await take(lim(k, 6)); } catch (e) { return send(res, 502, { error: DBDOWN }); } if (w) return send(res, 429, { error: 'Too many wrong tries. Wait ' + w + ' minutes.' });
       let m; try { m = JSON.parse(await readBody(req)); } catch (e) { return send(res, 400, { error: 'Not valid data.' }); }
       const cur = String(m.current || '').slice(0, 200), np = String(m.password || '').slice(0, 200);
-      if (!(await adminPwOK(cur))) { failed(k, 6); return send(res, 400, { error: 'Your current password is not right.', f: 'cur' }); }
+      if (!(await adminPwOK(cur))) return send(res, 400, { error: 'Your current password is not right.', f: 'cur' });
       if (np.length < 8 || !/[A-Za-z]/.test(np) || !/\d/.test(np)) return send(res, 400, { error: 'Use at least 8 characters with both letters and numbers.', f: 'np' });
       if (np === cur) return send(res, 400, { error: 'Choose a password different from the current one.', f: 'np' });
       try { await sbCall('mt_kv_set', { p_k: 'admin_pw', p_v: await mkHash(np) }); } catch (e) { console.error('admin pw save', e.message); return send(res, 502, { error: 'Could not save the new password. Try again.' }); }

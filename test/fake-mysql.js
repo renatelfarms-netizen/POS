@@ -2,7 +2,7 @@
 // Test stand-in for mysql2/promise: runs db.js on SQLite in memory. It checks the logic, not MySQL itself.
 const { DatabaseSync } = require('node:sqlite');
 const Module = require('module');
-const lite = new DatabaseSync(process.env.FAKE_DB || ':memory:');
+const lite = new DatabaseSync(process.env.FAKE_DB || ':memory:'); lite.exec('PRAGMA busy_timeout = 4000');
 const tr = (s) => s.replace(/ FOR UPDATE/g, '').replace(/INSERT IGNORE/g, 'INSERT OR IGNORE')
   .replace(/BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY/g, 'INTEGER PRIMARY KEY AUTOINCREMENT').replace(/, UNIQUE KEY \w+ (\([^)]*\))/g, ', UNIQUE $1').replace(/, KEY \w+ \([^)]*\)/g, '').replace(/\) ENGINE=.*$/s, ')');
 function exec(sql, args) {

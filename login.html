@@ -13,6 +13,7 @@
 .choose{display:grid;gap:8px}.choose button{display:flex;align-items:center;gap:10px;padding:12px;border:1px solid var(--bd);border-radius:12px;background:#fff;cursor:pointer;font:inherit;text-align:left;transition:border-color .15s,transform .15s}
 .choose button:hover{border-color:var(--ac);transform:translateY(-1px)}.choose small{display:block;color:var(--mut)}.choose .go{margin-left:auto;color:var(--mut)}
 .note{font-size:.85rem;color:var(--mut);margin:16px 0 0;padding-top:14px;border-top:1px solid var(--bd)}
+[hidden]{display:none!important}
 </style>
 </head>
 <body>
@@ -25,7 +26,7 @@
   <i class="orb" style="width:260px;height:260px;right:-80px;top:-60px"></i><i class="orb" style="width:160px;height:160px;left:-50px;bottom:40px;animation-delay:-4s"></i>
   <h2>Welcome back</h2>
   <p>Log in with your email and password. We take you straight into your shop.</p>
-  <ul><li><span>✓</span>No shop name or link to remember</li><li><span>✓</span>Owners and staff use the same page</li><li><span>✓</span>Forgot your password? Get a code by email</li></ul>
+  <ul><li><span>✓</span>No shop name or link to remember</li><li><span>✓</span>Owners and staff use the same page</li><li><span>✓</span>Forgot your password? Get a code by email or text</li></ul>
  </div>
  <div class="auth-main"><div class="card">
   <div id="nf"></div>
@@ -49,16 +50,25 @@
    <p class="alt"><button class="lnk" type="button" onclick="show('login')">Back</button></p>
   </div>
   <div id="v_forgot" hidden>
-   <h1>Reset your password</h1>
-   <p class="sub">We'll email you a 6-digit code.</p>
-   <form id="ff" novalidate>
-    <label>Email<input id="fe" type="email" maxlength="120" autocomplete="email" placeholder="you@example.com"></label>
-    <button class="btn" id="fs" type="button">Send code</button>
-    <label>Code from the email<input id="fc" inputmode="numeric" maxlength="8" autocomplete="one-time-code" placeholder="6 digits"></label>
-    <label>New password <small>6+ characters with letters and numbers</small><div class="pw"><input id="fp" type="password" autocomplete="new-password" maxlength="200"><button type="button" class="eye">Show</button></div></label>
-    <p class="msg" id="fm" role="status" aria-live="polite"></p>
-    <button class="btn pri" id="fb" type="submit">Reset and log in</button>
+   <h1>Forgot your password?</h1>
+   <p class="sub" id="fsub">We'll send you a 6-digit code.</p>
+   <form id="fs1" novalidate>
+    <label><span id="fel">Email</span><input id="fe" type="text" maxlength="120" autocomplete="username" autocapitalize="off" spellcheck="false" placeholder="you@example.com"></label>
+    <p class="msg" id="fm1" role="status" aria-live="polite"></p>
+    <button class="btn pri" id="fs" type="submit">Send me a code</button>
    </form>
+   <form id="ff" hidden novalidate>
+    <label>6-digit code<input id="fc" inputmode="numeric" maxlength="8" autocomplete="one-time-code" placeholder="123456"></label>
+    <label>New password <small>6+ letters and numbers (owners and managers: 8+)</small><div class="pw"><input id="fp" type="password" autocomplete="new-password" maxlength="200"><button type="button" class="eye">Show</button></div></label>
+    <div id="fpick" hidden></div>
+    <p class="msg" id="fm" role="status" aria-live="polite"></p>
+    <button class="btn pri" id="fb" type="submit">Save and log in</button>
+    <p class="alt"><button class="lnk" type="button" id="fag">Send a new code</button> · <button class="lnk" type="button" id="fch">Change email or number</button></p>
+   </form>
+   <details class="note"><summary style="cursor:pointer">Can't get a code?</summary>
+    <p><b>Staff:</b> ask your shop owner to reset your password in Staff.</p>
+    <p><b>Owners:</b> open your shop's own link (tessapos.shop/your-shop), tap Forgot password and use your shop recovery code.</p>
+    <p>Still stuck? <a href="https://wa.me/233244022727" target="_blank" rel="noopener">Chat with us on WhatsApp</a>.</p></details>
    <p class="alt"><button class="lnk" type="button" onclick="show('login')">Back to log in</button></p>
   </div>
  </div></div>
@@ -69,7 +79,7 @@ const $=s=>document.querySelector(s),P=window.PLAT||{name:'Tessa POS'},esc=s=>St
 document.querySelectorAll('.pname').forEach(e=>e.textContent=P.name);document.title='Log in · '+P.name;
 if(P.notFound)$('#nf').innerHTML='<div class="nf"><b>There is no shop at /'+esc(P.notFound)+'.</b> Log in with your email and password to open your shop.</div>';
 document.querySelectorAll('.eye').forEach(b=>b.onclick=()=>{const i=b.previousElementSibling;i.type=i.type=='password'?'text':'password';b.textContent=i.type=='password'?'Show':'Hide'});
-function show(v){['login','choose','forgot'].forEach(x=>$('#v_'+x).hidden=x!=v);if(v=='forgot'&&!$('#fe').value)$('#fe').value=$('#em').value;const f=$('#v_'+v+' input');if(f)f.focus()}
+function show(v){['login','choose','forgot'].forEach(x=>$('#v_'+x).hidden=x!=v);if(v=='forgot'){step(1);if(!$('#fe').value)$('#fe').value=$('#em').value}const f=$('#v_'+v+' input');if(f)f.focus()}
 function msg(id,t,c){const m=$(id);m.textContent=t;m.className='msg '+(c||'')}
 const ROLE={owner:'Owner',manager:'Manager',cashier:'Cashier',accountant:'Accountant',stock:'Stock keeper',warehouse:'Warehouse',delivery:'Delivery'};
 function open1(s){const K='shop-pos-v1:'+s.slug;try{sessionStorage.setItem(K+'-sess',JSON.stringify({t:s.token,sid:s.sid,exp:s.exp}));sessionStorage.setItem(K+'-auto',JSON.stringify({sid:s.sid,ts:Date.now()}))}catch(e){}location.href='/'+s.slug}
@@ -82,11 +92,25 @@ $('#lf').addEventListener('submit',async e=>{e.preventDefault();const b=$('#lb')
  b.disabled=true;b.innerHTML='<span class="spin"></span> Checking…';msg('#lm','');
  try{const j=await post('/api/platform/login',{email:em,password:pw});b.innerHTML='<span class="spin"></span> Opening your shop…';done(j,'#lm');if(j.shops.length>1){b.disabled=false;b.textContent='Log in'}}
  catch(err){b.disabled=false;b.textContent='Log in';$('#pw').value='';msg('#lm','✗ '+err.message,'no');(err.f=='em'?$('#em'):$('#pw')).focus()}});
-$('#fs').onclick=async()=>{const em=$('#fe').value.trim(),b=$('#fs');if(!em)return msg('#fm','Type your email first.','no');b.disabled=true;b.innerHTML='<span class="spin" style="border-color:rgba(0,0,0,.15);border-top-color:#0f6e56"></span> Sending…';
- try{const j=await post('/api/platform/reset/code',{email:em});msg('#fm','✓ If '+em+' is on an account, a code is on its way. Check spam too. It expires in 15 minutes.','ok');b.textContent='Send a new code';$('#fc').focus()}catch(err){msg('#fm','✗ '+err.message,'no');b.textContent='Send code'}b.disabled=false};
-$('#ff').addEventListener('submit',async e=>{e.preventDefault();const em=$('#fe').value.trim(),c=$('#fc').value.trim(),p=$('#fp').value,b=$('#fb');
- if(!em||!c||!p)return msg('#fm','Fill in your email, the code and a new password.','no');b.disabled=true;b.innerHTML='<span class="spin"></span> Checking…';
- try{const j=await post('/api/platform/reset',{email:em,code:c,password:p});if(!j.shops.length)throw new Error('Password changed, but your shop is paused.');msg('#fm','✓ Password changed.','ok');done(j,'#fm')}catch(err){b.disabled=false;b.textContent='Reset and log in';msg('#fm','✗ '+err.message,'no')}});
+let SMSOK=false,RID='',WAIT=null;
+fetch('/api/platform/reset/ways').then(r=>r.json()).then(j=>{SMSOK=!!j.sms;if(SMSOK){$('#fel').textContent='Email or phone number';$('#fe').placeholder='you@example.com or 0241234567'}}).catch(()=>{});
+function step(n){$('#fs1').hidden=n!=1;$('#ff').hidden=n!=2;if(n==1){$('#fsub').textContent="We'll send you a 6-digit code.";$('#fpick').hidden=true;$('#fpick').innerHTML='';$('#fc').value='';$('#fp').value='';msg('#fm','')}}
+function count(){clearInterval(WAIT);let s=60;const b=$('#fag'),t=()=>{b.disabled=s>0;b.textContent=s>0?'Send a new code ('+s+')':'Send a new code';if(s--<=0)clearInterval(WAIT)};t();WAIT=setInterval(t,1000)}
+async function sendCode(id,mid){const j=await post('/api/platform/reset/code',{id});RID=id;step(2);count();
+ $('#fsub').textContent='If '+id+' is on an account, a code is on its way by '+(j.via=='sms'?'text message':'email. Check your spam folder too')+'. It works for 10 minutes.';$('#fc').focus()}
+$('#fs1').addEventListener('submit',async e=>{e.preventDefault();const id=$('#fe').value.trim(),b=$('#fs');if(!id)return msg('#fm1',SMSOK?'Type your email or phone number.':'Type your email.','no');
+ b.disabled=true;b.innerHTML='<span class="spin"></span> Sending…';msg('#fm1','');try{await sendCode(id)}catch(err){msg('#fm1','✗ '+err.message,'no')}b.disabled=false;b.textContent='Send me a code'});
+$('#fag').onclick=async()=>{const b=$('#fag');b.disabled=true;$('#fc').value='';try{await sendCode(RID);msg('#fm','✓ New code sent. Use the newest one.','ok')}catch(err){b.disabled=false;msg('#fm','✗ '+err.message,'no')}};
+$('#fch').onclick=()=>{step(1);$('#fe').focus()};
+$('#ff').addEventListener('submit',async e=>{e.preventDefault();const c=$('#fc').value.replace(/\D/g,''),p=$('#fp').value,b=$('#fb'),pk=document.querySelector('input[name=pick]:checked');
+ if(c.length!=6){msg('#fm','Type the 6-digit code.','no');return $('#fc').focus()}if(!p){msg('#fm','Choose a new password.','no');return $('#fp').focus()}
+ if(!$('#fpick').hidden&&!pk)return msg('#fm','Choose your name.','no');
+ b.disabled=true;b.innerHTML='<span class="spin"></span> Checking…';msg('#fm','');
+ try{const j=await post('/api/platform/reset',{id:RID,code:c,password:p,pick:pk?pk.value:undefined});
+  if(j.choose){$('#fpick').innerHTML='<p style="margin:10px 0 4px"><b>Who are you?</b> This number is on more than one account.</p>'+j.choose.map(x=>'<label style="display:flex;gap:10px;align-items:center;margin:6px 0"><input type="radio" name="pick" style="width:auto" value="'+esc(x.pick)+'"><span>'+esc(x.staff)+' <small>'+esc(ROLE[x.role]||x.role)+' · '+esc(x.name)+'</small></span></label>').join('');$('#fpick').hidden=false;b.disabled=false;b.textContent='Save and log in';return}
+  if(!j.shops.length)throw new Error('Password changed, but your shop is paused.');msg('#fm','✓ Password changed. Your other devices are signed out.','ok');done(j,'#fm')}
+ catch(err){b.disabled=false;b.textContent='Save and log in';msg('#fm','✗ '+err.message,'no')}});
+try{const f=sessionStorage.getItem('tessa-forgot');if(f!==null){sessionStorage.removeItem('tessa-forgot');$('#fe').value=f;show('forgot')}}catch(e){}
 </script>
 <!-- Christmas theme: shows itself from 1 Dec to 6 Jan only. Snow and twinkling lights. -->
 <style>

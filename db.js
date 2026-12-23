@@ -24,6 +24,7 @@ const TABLES = {
   mt_ssecrets: `shop_id CHAR(36) NOT NULL, name VARCHAR(60) NOT NULL, value TEXT NOT NULL, updated_at BIGINT NOT NULL, PRIMARY KEY (shop_id, name)`,
   mt_otp: `shop_id CHAR(36) NOT NULL, k VARCHAR(190) NOT NULL, h TEXT NOT NULL, exp BIGINT NOT NULL, tries INT NOT NULL, sent BIGINT NOT NULL, PRIMARY KEY (shop_id, k)`,
   mt_jobs: `shop_id CHAR(36) NOT NULL, k VARCHAR(200) NOT NULL, at BIGINT NOT NULL, PRIMARY KEY (shop_id, k), KEY mt_jobs_at (at)`,
+  mt_hits: `k CHAR(64) NOT NULL PRIMARY KEY, n INT NOT NULL, at BIGINT NOT NULL, until_at BIGINT NOT NULL, KEY mt_hits_at (at)`,
   mt_kv: `k VARCHAR(60) NOT NULL PRIMARY KEY, v LONGTEXT NOT NULL, updated_at BIGINT NOT NULL`,
   site_secrets: `name VARCHAR(60) NOT NULL PRIMARY KEY, value TEXT NOT NULL, updated_at BIGINT NOT NULL`,
   mt_sms: `shop_id CHAR(36) NOT NULL, ym CHAR(7) NOT NULL, used INT NOT NULL, PRIMARY KEY (shop_id, ym)`,
@@ -106,6 +107,7 @@ const setDoc = (q, shop, c, id, d, rev) => q.run('UPDATE mt_docs SET d = ?, x = 
 const touch = (q, shop, c, id, rev) => q.run('UPDATE mt_docs SET rev = ? WHERE shop_id = ? AND c = ? AND id = ?', [rev, shop, c, id]);
 const kv = async (k) => { const r = await db().one('SELECT v FROM mt_kv WHERE k = ?', [k]); return r ? r.v : null; };
 const siteSecret = async (n) => { const r = await db().one('SELECT value FROM site_secrets WHERE name = ?', [n]); return r ? r.value : null; };
+const hitKey = (k) => crypto.createHash('sha256').update(String(k)).digest('hex');
 const KV = new Set(['admin_pw', 'shared_sms', 'shared_pay', 'nudge']);
 const smsFree = async () => { const c = parse(await kv('shared_sms')) || {}; return Math.max(0, int(c.free, 10)); };
 const month = () => new Date().toISOString().slice(0, 7);
@@ -277,6 +279,43 @@ const F = {
   },
   async mt_otp_get(a) { const r = await db().one('SELECT h, exp, tries, sent FROM mt_otp WHERE shop_id = ? AND k = ?', [a.p_shop, a.p_k]); return r && { h: r.h, exp: Number(r.exp), tries: r.tries, sent: Number(r.sent) }; },
   async mt_otp_mark(a) { await db().run(a.p_try ? 'UPDATE mt_otp SET tries = tries + 1 WHERE shop_id = ? AND k = ?' : 'DELETE FROM mt_otp WHERE shop_id = ? AND k = ?', [a.p_shop, a.p_k]); return { ok: true }; },
+  // Checks a code in one step, so many guesses at once can't get past the limit of 5. p_use = the code is used up when right.
+  mt_otp_check(a) {
+    return tx(async (q) => {
+      const w = [a.p_shop, a.p_k], r = await q.one('SELECT h, exp, tries FROM mt_otp WHERE shop_id = ? AND k = ? FOR UPDATE', w);
+      if (!r || Number(r.exp) < Date.now()) return 'expired';
+      if (r.tries >= 5) { await q.run('DELETE FROM mt_otp WHERE shop_id = ? AND k = ?', w); return 'locked'; }
+      if (r.h !== a.p_h) { await q.run('UPDATE mt_otp SET tries = tries + 1 WHERE shop_id = ? AND k = ?', w); return 4 - r.tries; }
+      if (a.p_use) await q.run('DELETE FROM mt_otp WHERE shop_id = ? AND k = ?', w);
+      return 'ok';
+    });
+  },
+  // Limits on tries (logins, codes), shared by every server process and kept when the server sleeps.
+  // p_keys: [{ k, max, win, lock }]: at most max tries in win ms, then closed for lock ms. Counted BEFORE the password is
+  // checked; if any key is closed nothing is counted. Answer: how many ms to wait (0 = go on). Keys are stored as hashes.
+  async mt_hit(a) {
+    if (Math.random() < 0.01) await db().run('DELETE FROM mt_hits WHERE at < ? AND until_at < ?', [Date.now() - 2 * DAY, Date.now()]);
+    const L = a.p_keys.map((x) => Object.assign({}, x, { h: hitKey(x.k) })).sort((x, y) => (x.h < y.h ? -1 : 1));
+    for (const x of L) await db().run('INSERT IGNORE INTO mt_hits (k, n, at, until_at) VALUES (?, 0, ?, 0)', [x.h, Date.now()]);
+    return tx(async (q) => {
+      const now = Date.now(); let wait = 0; const set = [];
+      for (const x of L) {
+        const r = (await q.one('SELECT n, at, until_at FROM mt_hits WHERE k = ? FOR UPDATE', [x.h])) || { n: 0, at: now, until_at: 0 };
+        if (Number(r.until_at) > now) { wait = Math.max(wait, Number(r.until_at) - now); continue; }
+        const fresh = Number(r.until_at) > 0 || Number(r.at) + x.win <= now, n = (fresh ? 0 : r.n) + 1;
+        if (n > x.max) { wait = Math.max(wait, x.lock); await q.run('UPDATE mt_hits SET n = 0, until_at = ? WHERE k = ?', [now + x.lock, x.h]); }
+        else set.push([n, fresh ? now : Number(r.at), x.h]);
+      }
+      if (!wait) for (const s of set) await q.run('UPDATE mt_hits SET n = ?, at = ?, until_at = 0 WHERE k = ?', s);
+      return wait;
+    });
+  },
+  // A right password: p_clear starts these from zero, p_back takes the last try back.
+  async mt_unhit(a) {
+    for (const k of a.p_clear || []) await db().run('DELETE FROM mt_hits WHERE k = ?', [hitKey(k)]);
+    for (const k of a.p_back || []) await db().run('UPDATE mt_hits SET n = n - 1 WHERE k = ? AND n > 0', [hitKey(k)]);
+    return { ok: true };
+  },
   async mt_job_once(a) {
     if (Math.random() < 0.01) await db().run('DELETE FROM mt_jobs WHERE at < ?', [Date.now() - 120 * DAY]);
     return (await db().run('INSERT IGNORE INTO mt_jobs (shop_id, k, at) VALUES (?, ?, ?)', [a.p_shop, cut(a.p_k, 200), Date.now()])).affectedRows > 0;

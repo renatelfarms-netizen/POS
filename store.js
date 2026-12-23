@@ -196,18 +196,11 @@ module.exports = function store(d) {
     const cur = await sbCall('otp_get', { p_k: key });
     if (cur && Date.now() - cur.sent < 60000) { const e = new Error('A code was sent less than a minute ago. Wait a moment before asking for another.'); e.code = 429; throw e; }
     const code = String(100000 + crypto.randomInt(900000));
-    await sbCall('otp_set', { p_k: key, p_h: otpHash(key, code), p_minutes: 15 });
+    await sbCall('otp_set', { p_k: key, p_h: otpHash(key, code), p_minutes: 10 });
     return code;
   }
-  async function otpCheck(key, code) { // 'ok' | 'expired' | 'locked' | number of tries left
-    const cur = await sbCall('otp_get', { p_k: key });
-    if (!cur || cur.exp < Date.now()) return 'expired';
-    if (cur.tries >= 5) { await sbCall('otp_mark', { p_k: key, p_try: false }); return 'locked'; }
-    if (otpHash(key, String(code || '').replace(/\D/g, '')) !== cur.h) { await sbCall('otp_mark', { p_k: key, p_try: true }); return 4 - cur.tries; }
-    await sbCall('otp_mark', { p_k: key, p_try: false });
-    return 'ok';
-  }
-  const otpSms = (shopName, code) => (shopName || 'Renatel Shop') + ': your password reset code is ' + code + '. It expires in 15 minutes. Never share this code with anyone.';
+  const otpCheck = (key, code) => sbCall('otp_check', { p_k: key, p_h: otpHash(key, String(code || '').replace(/\D/g, '')), p_use: true }); // 'ok' | 'expired' | 'locked' | number of tries left
+  const otpSms = (shopName, code) => (shopName || 'Renatel Shop') + ': your password reset code is ' + code + '. It expires in 10 minutes. Never share this code with anyone.';
   const smsReady = async () => { const c = await smsCfg(false); return !!(c.token && c.sender); };
   const DEF_SMS = 'Thank you for shopping at {shop}, {name}! Receipt #{no}, GHS {total}. View it here: {link}';
   // Thank-you SMS with the receipt link. Returns {sent, to} or throws.
@@ -785,7 +778,7 @@ table{width:100%;border-collapse:collapse;margin:8px 0}td{padding:9px 0;border-b
           if (!daily('ver:' + SCOPE() + c.phone, 5)) return send(res, 429, { error: 'Too many codes today. Try again tomorrow.' });
           let code; try { code = await otpIssue('ver:' + c.phone); } catch (e) { return send(res, e.code || 502, { error: e.message }); }
           const shop = await shopMain(false), nm = (shop && shop.set && shop.set.name) || 'the shop';
-          try { await sendSms(c.phone, nm + ': your code to confirm your phone is ' + code + '. It expires in 15 minutes. Never share this code.', { free: true }); }
+          try { await sendSms(c.phone, nm + ': your code to confirm your phone is ' + code + '. It expires in 10 minutes. Never share this code.', { free: true }); }
           catch (e) { return send(res, 502, { error: 'The code could not be sent. Try again.' }); }
           return send(res, 200, { ok: true, to: c.phone.slice(0, 3) + '•••' + c.phone.slice(-3) });
         }
@@ -833,7 +826,7 @@ table{width:100%;border-collapse:collapse;margin:8px 0}td{padding:9px 0;border-b
         let code; try { code = await otpIssue('cust:' + ph); } catch (e) { return send(res, e.code || 502, { error: e.message }); }
         try {
           if (via === 'sms') { await sendSms(ph, otpSms(nm, code), { free: true }); smsSent.set(ph, Date.now()); } // reset codes are never blocked by the SMS allowance
-          else await sendEmail({ to: [a.email], subject: nm + ' - your password reset code: ' + code, text: 'Hello ' + a.name + ',\n\nYour code to reset your ' + nm + ' online shop password is:\n\n    ' + code + '\n\nIt expires in 15 minutes. If you did not ask for this, ignore this email.' });
+          else await sendEmail({ to: [a.email], subject: nm + ' - your password reset code: ' + code, text: 'Hello ' + a.name + ',\n\nYour code to reset your ' + nm + ' online shop password is:\n\n    ' + code + '\n\nIt expires in 10 minutes. If you did not ask for this, ignore this email.' });
         } catch (e) { await sbCall('otp_mark', { p_k: 'cust:' + ph, p_try: false }); console.log('reset code ' + via + ': ' + e.message); return send(res, 502, { error: 'The code could not be sent' + (via === 'sms' ? ' by SMS' : ' by email') + '. Try again later.' }); }
         const [u, d] = String(a.email || '').split('@');
         return send(res, 200, { ok: true, via, to: via === 'sms' ? ph.slice(0, 3) + '•••' + ph.slice(-3) : u.slice(0, 2) + '•••@' + d, email: !!a.email, sms });
