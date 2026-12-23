@@ -6,6 +6,7 @@ const lite = new DatabaseSync(process.env.FAKE_DB || ':memory:');
 const tr = (s) => s.replace(/ FOR UPDATE/g, '').replace(/INSERT IGNORE/g, 'INSERT OR IGNORE')
   .replace(/BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY/g, 'INTEGER PRIMARY KEY AUTOINCREMENT').replace(/, UNIQUE KEY \w+ (\([^)]*\))/g, ', UNIQUE $1').replace(/, KEY \w+ \([^)]*\)/g, '').replace(/\) ENGINE=.*$/s, ')');
 function exec(sql, args) {
+  if (/GET_LOCK|RELEASE_LOCK/.test(sql)) return [[{ ok: 1 }]];
   const q = tr(sql);
   if (/^CREATE/.test(q)) { lite.exec(q); return [{}]; }
   const st = lite.prepare(q);

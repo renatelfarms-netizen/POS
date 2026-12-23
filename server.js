@@ -10,6 +10,7 @@
 //   PLATFORM_ADMIN_PASSWORD                             password for /admin
 //   PLATFORM_NAME (default Tessa POS), PLATFORM_HOST (optional)
 //   BACKUP_DIR (optional) hosting copies, one folder per shop
+const TEST = require('./testsite'); // first: it blocks SMS, email and payments on the test site
 const http = require('http');
 const fs = require('fs');
 const fsp = require('fs/promises');
@@ -27,7 +28,7 @@ const SITE = process.env.PLATFORM_HOST || 'tessapos.shop';
 
 const PAGE = path.join(__dirname, 'index.html'), LANDING = path.join(__dirname, 'landing.html'), ADMIN = path.join(__dirname, 'admin.html'), LOGIN = path.join(__dirname, 'login.html'), HELP = path.join(__dirname, 'help.html'), REGISTER = path.join(__dirname, 'register.html'), CSS = path.join(__dirname, 'site.css');
 const PORT = process.env.PORT || 3000;
-const BACKUP_DIR = process.env.BACKUP_DIR || path.join(os.homedir(), 'shop-backups');
+const BACKUP_DIR = TEST.on ? path.join(os.homedir(), 'tessa-test-backups') : process.env.BACKUP_DIR || path.join(os.homedir(), 'shop-backups');
 const MAX_BODY = 25 * 1024 * 1024, SMALL_BODY = 256 * 1024; // big bodies only for logged-in sync and email; everything else is small
 
 const HEADERS = {
@@ -280,7 +281,7 @@ async function backupAll() {
   }
   for (const sh of shops) if (sh.status !== 'suspended') await ctx.run({ shop: sh }, () => snapshot('Automatic')).catch((e) => console.error('auto backup ' + sh.slug, e.message));
 }
-if (sbOn()) {
+if (sbOn() && !TEST.on) {
   setTimeout(backupAll, 60000).unref();
   setInterval(backupAll, SNAP_MIN * 60000).unref();
 }
@@ -1132,7 +1133,7 @@ async function adminPwOK(p) {
 const adminToken = () => { const b = b64u(JSON.stringify({ exp: Date.now() + 12 * 3600e3 })); return b + '.' + adminSign(b); };
 async function platformApi(req, res, url) {
   const q = new URL(req.url, 'http://x').searchParams;
-  if (req.method === 'GET' && url === '/api/platform/info') return send(res, 200, { name: PLATFORM });
+  if (req.method === 'GET' && url === '/api/platform/info') return send(res, 200, TEST.on ? { name: PLATFORM, test: true, db: sbOn() } : { name: PLATFORM });
   // How far the photos have been copied from Supabase to the hosting (counts only).
   if (req.method === 'GET' && url === '/api/platform/photos-status') return send(res, 200, await photoStatus());
   if (req.method === 'GET' && url === '/api/platform/slug') {
@@ -1335,7 +1336,7 @@ const notFound = (req, res, slug) => landing(req, res, { notFound: String(slug).
 // Photos uploaded before 22 Nov 2026 were kept in Supabase (mt_photos); photoSync copies them here once, and the
 // originals saved on 21 Nov (mt_photos_backup_20261121) go to PHOTO_DIR/_originals-20261121, so nothing is lost
 // when they are removed from Supabase. Until then a photo missing here is still read from Supabase. ----
-const PHOTO_DIR = process.env.PHOTO_DIR || path.join(os.homedir(), 'tessa-photos');
+const PHOTO_DIR = TEST.on ? path.join(os.homedir(), 'tessa-test-photos') : process.env.PHOTO_DIR || path.join(os.homedir(), 'tessa-photos');
 const PHOTO_ORIG = path.join(PHOTO_DIR, '_originals-20261121');
 const PHOTO_EXT = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
 const sdir = (root, shop) => path.join(root, String(shop).replace(/[^A-Za-z0-9-]/g, ''));
@@ -1475,7 +1476,7 @@ async function remindAll() {
     try { await ctx.run({ shop: r }, () => store().remindRun()); } catch (e) { console.error('reminders ' + r.slug, e.message); }
   }
 }
-if (sbOn()) { setTimeout(remindAll, 30000).unref(); setInterval(remindAll, mysql.on() ? Math.min(REMIND_MS, 300000) : REMIND_MS).unref(); }
+if (sbOn() && !TEST.on) { setTimeout(remindAll, 30000).unref(); setInterval(remindAll, mysql.on() ? Math.min(REMIND_MS, 300000) : REMIND_MS).unref(); }
 
 // ---- Reminder SMS to shop owners: people who created a shop but stopped part-way, or went quiet ----
 // Sent from the platform's shared SMS account, 9am to 6pm Ghana time, each message once only (mt_job_once).
@@ -1570,8 +1571,8 @@ async function nudgeRun(dry) {
   return out;
 }
 // Copy the photos from Supabase once (skipped after a full copy has been made).
-if (sbOn()) setTimeout(() => fsp.access(PHOTO_MARK).catch(() => photoSync()), 20000).unref();
-if (sbOn()) { setTimeout(nudgeRun, 120000).unref(); setInterval(nudgeRun, +process.env.NUDGE_EVERY_MS || 1800000).unref(); }
+if (sbOn() && !TEST.on) setTimeout(() => fsp.access(PHOTO_MARK).catch(() => photoSync()), 20000).unref();
+if (sbOn() && !TEST.on) { setTimeout(nudgeRun, 120000).unref(); setInterval(nudgeRun, +process.env.NUDGE_EVERY_MS || 1800000).unref(); }
 if (process.env.NUDGE_TEST) module.exports = { nudgePlan, nPhone };
 
 function shopPage(req, res, rec) {
@@ -1632,4 +1633,4 @@ http.createServer(async (req, res) => {
     }
     return shopPage(req, res, rec);
   } catch (e) { console.error(e); if (!res.headersSent) send(res, 500, { error: 'Server error.' }); }
-}).listen(PORT, () => console.log(PLATFORM + ' running on port ' + PORT));
+}).listen(PORT, () => { console.log(PLATFORM + ' running on port ' + PORT + (TEST.on ? ' (TEST SITE: nothing is sent)' : '')); if (TEST.on) TEST.copy(); });
