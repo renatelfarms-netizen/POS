@@ -12,3 +12,6 @@ Backups are then on the hosting only (files and MySQL). Keep a copy somewhere el
 Tests: `PGDB=... node test/parity.js` (needs a local Postgres with the schema files and `test/live-guards.sql`), `node test/migrate-test.js`, `node test/app-test.js`. They run on a SQLite stand-in, so also test on the real MySQL.
 
 Password reset (login page): a code goes only to the exact email or phone that was typed, and resets only accounts holding that contact. Tries are limited in `mt_hits`. Needs MySQL (no Supabase version). Test: `node test/reset-test.js`.
+
+## Google Drive backup
+`/admin` → Drive backup makes a Google Apps Script. It fetches every table each night (`drive.js`; keys, codes and the admin password are left out) and new photos once. Restore into an empty database with `restore-drive.js`, then enter the Paystack, SMS and mail keys again. Test: `node test/drive-test.js`.

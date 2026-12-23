@@ -155,6 +155,7 @@ async function hostGet(id) {
 // With DB_NAME, DB_USER and DB_PASSWORD set, the same functions run on the hosting's own MySQL (db.js) and Supabase is not used.
 // SUPABASE_BACKUP_TOKEN stays needed either way: logins, receipt links and invoice links are signed with it.
 const mysql = require('./db');
+const drive = require('./drive');
 const sbOn = () => !!(process.env.SUPABASE_BACKUP_TOKEN && (mysql.on() || (process.env.SUPABASE_URL && process.env.SUPABASE_KEY)));
 // Per-shop database functions (schema.sql). Called inside a shop, the shop id is added automatically.
 const MT = { shop_db_pull: 'mt_db_pull', shop_db_get: 'mt_db_get', shop_db_put: 'mt_db_put', shop_db_del: 'mt_db_del', shop_ids: 'mt_ids', site_backup_save: 'mt_backup_save', site_backup_list: 'mt_backup_list', site_backup_get: 'mt_backup_get',
@@ -1215,9 +1216,34 @@ async function platformApi(req, res, url) {
     if (!(await adminPwOK(String(m.password || '').slice(0, 200)))) return send(res, 401, { error: 'Wrong admin password.' });
     await right([k], ['adm:all']); return send(res, 200, { ok: true, token: adminToken() });
   }
+  // The nightly backup to the owner's Google Drive (drive.js). Opened only with the secret code from the admin page.
+  if (req.method === 'GET' && url === '/api/platform/drive-backup') {
+    try {
+      const w = await take(lim('drv:' + clientIp(req), 60)); if (w) return send(res, 429, { error: 'Too many tries.' });
+      if (!(await drive.codeOK(String(req.headers.authorization || '').replace(/^Bearer /, '')))) return send(res, 401, { error: 'Not allowed.' });
+      const part = q.get('part') === 'photos' ? 'photos' : 'data', out = part === 'data' ? await drive.data() : await drive.photos(PHOTO_DIR, q.get('after'));
+      console.log('drive backup: ' + part + (out ? ' ' + Math.ceil(out.gz.length / 1024) + ' KB' : ' nothing new'));
+      if (!out) { res.writeHead(204, Object.assign({ 'Cache-Control': 'no-store' }, HEADERS)); return res.end(); }
+      if (part === 'data') await drive.done({ kb: Math.ceil(out.gz.length / 1024), shops: out.counts.mt_shops });
+      res.writeHead(200, Object.assign({ 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store, no-transform', 'X-Sha256': crypto.createHash('sha256').update(out.gz).digest('hex'), 'Content-Length': out.gz.length }, out.next ? { 'X-Next': out.next, 'X-Count': out.n, 'X-More': out.more ? '1' : '0' } : {}, HEADERS));
+      return res.end(out.gz);
+    } catch (e) { console.error('drive backup', e.message); return send(res, 502, { error: 'Could not make the backup.' }); }
+  }
   if (url.startsWith('/api/platform/admin/')) {
     if (!(await adminOK(req))) return send(res, 401, { error: 'Log in as admin again.' });
     if (req.method === 'GET' && url === '/api/platform/admin/whoami') return send(res, 200, { forwardedFor: String(req.headers['x-forwarded-for'] || ''), realIpHeader: String(req.headers['x-real-ip'] || ''), socket: String(req.socket.remoteAddress || ''), usedIp: clientIp(req), hops: process.env.TRUST_PROXY_HOPS || '(not set)' });
+    if (url === '/api/platform/admin/drive') {
+      try {
+        if (req.method === 'GET') return send(res, 200, await drive.status());
+        const m = JSON.parse(await readBody(req)); // making or stopping it needs the admin password again: this code opens every shop's data
+        const k = 'admdrv:' + clientIp(req), w = await take(lim(k, 6)); if (w) return send(res, 429, { error: 'Too many wrong tries. Wait ' + waitText(w) + '.' });
+        if (!(await adminPwOK(String(m.password || '').slice(0, 200)))) return send(res, 400, { error: 'That is not your admin password.' });
+        await right([k], []);
+        if (m.stop) { await drive.stop(); console.log('drive backup switched off'); return send(res, 200, await drive.status()); }
+        const code = await drive.newCode(); console.log('drive backup: new code made');
+        return send(res, 200, Object.assign(await drive.status(), { script: drive.script('https://' + hostName(), code) }));
+      } catch (e) { console.error('drive', e.message); return send(res, 502, { error: 'Could not do that right now. Try again.' }); }
+    }
     if (req.method === 'POST' && url === '/api/platform/admin/password') {
       const k = 'admpw:' + clientIp(req); let w; try { w = await take(lim(k, 6)); } catch (e) { return send(res, 502, { error: DBDOWN }); } if (w) return send(res, 429, { error: 'Too many wrong tries. Wait ' + w + ' minutes.' });
       let m; try { m = JSON.parse(await readBody(req)); } catch (e) { return send(res, 400, { error: 'Not valid data.' }); }
