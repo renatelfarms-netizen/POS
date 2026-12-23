@@ -4,7 +4,7 @@
 // - /                 the platform page: sign up a new shop, find your shop
 // - /admin            platform admin (you): every shop, pause / open, notes
 // - /<link>           a shop's app; its API is /<link>/api/...
-// No dependencies. Secrets come from environment variables:
+// One dependency (mysql2, only used with MySQL). Secrets come from environment variables:
 //   SUPABASE_URL, SUPABASE_KEY, SUPABASE_BACKUP_TOKEN   the database (multi-shop functions, see schema.sql).
 //                    SUPABASE_KEY is the project's SECRET (service_role) key: the functions refuse the public key.
 //   PLATFORM_ADMIN_PASSWORD                             password for /admin
@@ -151,7 +151,10 @@ async function hostGet(id) {
 }
 
 // ---- copies in Supabase (through locked-down database functions) ----
-const sbOn = () => !!(process.env.SUPABASE_URL && process.env.SUPABASE_KEY && process.env.SUPABASE_BACKUP_TOKEN);
+// With DB_NAME, DB_USER and DB_PASSWORD set, the same functions run on the hosting's own MySQL (db.js) and Supabase is not used.
+// SUPABASE_BACKUP_TOKEN stays needed either way: logins, receipt links and invoice links are signed with it.
+const mysql = require('./db');
+const sbOn = () => !!(process.env.SUPABASE_BACKUP_TOKEN && (mysql.on() || (process.env.SUPABASE_URL && process.env.SUPABASE_KEY)));
 // Per-shop database functions (schema.sql). Called inside a shop, the shop id is added automatically.
 const MT = { shop_db_pull: 'mt_db_pull', shop_db_get: 'mt_db_get', shop_db_put: 'mt_db_put', shop_db_del: 'mt_db_del', shop_ids: 'mt_ids', site_backup_save: 'mt_backup_save', site_backup_list: 'mt_backup_list', site_backup_get: 'mt_backup_get',
   shop_photo_put: 'mt_photo_put', shop_photo_get: 'mt_photo_get', web_acct_get: 'mt_acct_get', web_acct_put: 'mt_acct_put', web_acct_list: 'mt_acct_list', web_acct_del: 'mt_acct_del',
@@ -164,6 +167,7 @@ async function sbCall(fn, args, bodyRaw) {
     if (bodyRaw) bodyRaw = '{"p_shop":' + JSON.stringify(T().shop.id) + ',' + bodyRaw.slice(1);
     else args = Object.assign({ p_shop: T().shop.id }, args);
   }
+  if (mysql.on()) return mysql.call(fn, args);
   const url = process.env.SUPABASE_URL.replace(/\/+$/, '') + '/rest/v1/rpc/' + fn;
   const body = bodyRaw || JSON.stringify(Object.assign({ p_token: process.env.SUPABASE_BACKUP_TOKEN }, args));
   const r = await fetch(url, {
@@ -178,6 +182,7 @@ async function sbCall(fn, args, bodyRaw) {
 }
 function sbSave(dev, name, raw, digest, cnt) {
   // The shop data goes into the request as-is, so it is not parsed and encoded twice.
+  if (mysql.on()) return sbCall('site_backup_save', { p_device: dev, p_name: name, p_sha: digest, p_size: Buffer.byteLength(raw), p_counts: cnt, raw });
   const head = JSON.stringify({
     p_token: process.env.SUPABASE_BACKUP_TOKEN, p_device: dev, p_name: name, p_sha: digest,
     p_size: Buffer.byteLength(raw), p_counts: cnt
@@ -263,6 +268,16 @@ async function restoreDocs(docs, by) {
 // Automatic backups: every open shop, one after another.
 async function backupAll() {
   let shops = []; try { shops = (await sbCall('mt_shop_list', {})) || []; } catch (e) { return console.error('auto backup list', e.message); }
+  if (mysql.on()) {
+    // Only the shops that changed since their last saved backup, also after a restart.
+    let due; try { due = await sbCall('mt_snap_due', {}); } catch (e) { return console.error('auto backup list', e.message); }
+    for (const sh of shops) if (sh.status !== 'suspended' && sh.id in due) await ctx.run({ shop: sh }, async () => {
+      revSnap.at = 0; // never from a copy older than the revision marked as saved below
+      const out = await snapshot('Automatic');
+      if (!(out.hosting && out.hosting.error) && !(out.supabase && out.supabase.error)) await sbCall('mt_snap_done', { p_shop: sh.id, p_rev: due[sh.id] });
+    }).catch((e) => console.error('auto backup ' + sh.slug, e.message));
+    return;
+  }
   for (const sh of shops) if (sh.status !== 'suspended') await ctx.run({ shop: sh }, () => snapshot('Automatic')).catch((e) => console.error('auto backup ' + sh.slug, e.message));
 }
 if (sbOn()) {
@@ -1450,14 +1465,17 @@ function store() {
   return stores.get(id);
 }
 // Credit reminders: every 10 minutes, for every open shop (each shop's own SMS account; sent once a day per customer).
+const REMIND_MS = +process.env.REMIND_EVERY_MS || 1800000;
 async function remindAll() {
+  // On MySQL: one round per half hour for the whole site, however often the server restarts.
+  if (mysql.on()) { try { if (!(await sbCall('mt_round', { p_k: 'remind', p_ms: REMIND_MS - 5000 }))) return; } catch (e) { return console.error('reminders', e.message); } }
   let list; try { list = await allShops(true); } catch (e) { return console.error('reminders: shop list', e.message); }
   for (const r of list || []) {
     if (r.status !== 'active') continue;
     try { await ctx.run({ shop: r }, () => store().remindRun()); } catch (e) { console.error('reminders ' + r.slug, e.message); }
   }
 }
-if (sbOn()) { setTimeout(remindAll, 30000).unref(); setInterval(remindAll, +process.env.REMIND_EVERY_MS || 1800000).unref(); }
+if (sbOn()) { setTimeout(remindAll, 30000).unref(); setInterval(remindAll, mysql.on() ? Math.min(REMIND_MS, 300000) : REMIND_MS).unref(); }
 
 // ---- Reminder SMS to shop owners: people who created a shop but stopped part-way, or went quiet ----
 // Sent from the platform's shared SMS account, 9am to 6pm Ghana time, each message once only (mt_job_once).

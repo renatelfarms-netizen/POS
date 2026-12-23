@@ -1,0 +1,24 @@
+'use strict';
+// Test stand-in for mysql2/promise: runs db.js on SQLite in memory. It checks the logic, not MySQL itself.
+const { DatabaseSync } = require('node:sqlite');
+const Module = require('module');
+const lite = new DatabaseSync(process.env.FAKE_DB || ':memory:');
+const tr = (s) => s.replace(/ FOR UPDATE/g, '').replace(/INSERT IGNORE/g, 'INSERT OR IGNORE')
+  .replace(/BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY/g, 'INTEGER PRIMARY KEY AUTOINCREMENT').replace(/, UNIQUE KEY \w+ (\([^)]*\))/g, ', UNIQUE $1').replace(/, KEY \w+ \([^)]*\)/g, '').replace(/\) ENGINE=.*$/s, ')');
+function exec(sql, args) {
+  const q = tr(sql);
+  if (/^CREATE/.test(q)) { lite.exec(q); return [{}]; }
+  const st = lite.prepare(q);
+  try {
+    if (/^SELECT/.test(q)) return [st.all(...(args || [])).map((r) => { for (const k in r) if (r[k] instanceof Uint8Array) r[k] = Buffer.from(r[k]); return r; })];
+    const r = st.run(...(args || [])); return [{ affectedRows: Number(r.changes), insertId: Number(r.lastInsertRowid) }];
+  } catch (e) { if (/UNIQUE/.test(e.message)) e.code = 'ER_DUP_ENTRY'; throw e; }
+}
+let chain = Promise.resolve(); // one transaction at a time
+const base = { execute: async (s, a) => exec(s, a), query: async (s, a) => exec(s, a) };
+const pool = Object.assign({}, base, { end: async () => {}, getConnection: async () => {
+  let free; const prev = chain; chain = new Promise((r) => (free = r)); await prev;
+  return Object.assign({}, base, { beginTransaction: async () => lite.exec('BEGIN'), commit: async () => lite.exec('COMMIT'), rollback: async () => lite.exec('ROLLBACK'), release: free, destroy: free });
+} });
+const orig = Module._load;
+Module._load = function (n, ...r) { return n === 'mysql2/promise' ? { createPool: () => pool, createConnection: async () => pool } : orig.call(this, n, ...r); };
