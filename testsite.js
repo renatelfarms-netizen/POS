@@ -34,9 +34,15 @@ async function copy(real) {
     const [[l]] = await con.query("SELECT GET_LOCK('tessa_copy', 0) AS ok"); if (Number(l.ok) !== 1) return log('another server process is doing it');
     const [[done]] = await con.query("SELECT v FROM mt_kv WHERE k = 'round:copied'"); if (done) return log('already finished: ' + done.v);
     // The address from PG_URL; if that can't be read, this project's own session pooler (the address is not secret, the password is).
+    // Values pasted into each other's box are put right. Only the kind of mistake is logged, never a value.
+    let purl = process.env.PG_URL.trim(), ppw = (process.env.PG_PASSWORD || '').trim();
+    const isUrl = (v) => /^["']?postgres(ql)?:\/\//.test(v);
+    log('PG_URL ' + (isUrl(purl) ? 'is a connection string' : /pooler\.supabase\.com/.test(purl) ? 'has the address but is not a full connection string' : /\s/.test(purl) ? 'is text with spaces' : 'looks like something else, maybe a password'));
+    log('PG_PASSWORD ' + (!ppw ? 'is empty' : isUrl(ppw) ? 'is a connection string' : /^[A-Za-z0-9]+$/.test(ppw) ? 'is only letters and numbers' : 'has symbols or spaces') + (ppw && ppw === process.env.DB_PASSWORD ? ', and the same as DB_PASSWORD' : '') + (process.env.PG_PASSWORD !== ppw ? ', with a space at the start or end' : ''));
+    if (isUrl(ppw) && !isUrl(purl)) { [purl, ppw] = [ppw, purl]; log('the two were swapped: using them the right way round'); }
     const L = [];
-    try { const u = new URL(process.env.PG_URL.trim().replace(/^["']|["']$/g, '').replace(/\[[^\]]*\]/, 'x')); if (/\.pooler\.supabase\.com$/.test(u.hostname) && u.username) L.push({ host: u.hostname, port: 5432, user: decodeURIComponent(u.username), database: 'postgres', password: process.env.PG_PASSWORD || decodeURIComponent(u.password) }); } catch (e) {}
-    if (!L.length) { log('PG_URL can not be used, trying the usual addresses'); for (const n of [1, 0]) L.push({ host: 'aws-' + n + '-eu-west-2.pooler.supabase.com', port: 5432, user: 'postgres.wjpihbyegdybnteiypcf', database: 'postgres', password: process.env.PG_PASSWORD }); }
+    try { const u = new URL(purl.replace(/^["']|["']$/g, '').replace(/\[[^\]]*\]/, 'x')); if (/\.pooler\.supabase\.com$/.test(u.hostname) && u.username) L.push({ host: u.hostname, port: 5432, user: decodeURIComponent(u.username), database: 'postgres', password: ppw || decodeURIComponent(u.password) }); } catch (e) {}
+    if (!L.length) { log('PG_URL can not be used, trying the usual addresses'); for (const password of [ppw].concat(!isUrl(purl) && !/\s/.test(purl) && purl.length < 100 && !purl.includes('supabase') ? [purl] : [])) L.push({ host: 'aws-0-eu-west-2.pooler.supabase.com', port: 5432, user: 'postgres.wjpihbyegdybnteiypcf', database: 'postgres', password }); }
     const r = await real(CA_URL, { signal: AbortSignal.timeout(20000) }); if (!r.ok) return log('STOPPED: could not get the Supabase certificate (' + r.status + ')');
     const { Client } = require('pg'), ca = await r.text();
     for (const c of L) {
