@@ -3,7 +3,7 @@
 // secret code; only a hash of the code is kept here. Left out on purpose: Paystack, SMS and mail keys, login codes, the admin password.
 const crypto = require('crypto'), zlib = require('zlib'), fsp = require('fs/promises'), path = require('path');
 const mysql = require('./db');
-const DATA = ['mt_shops', 'mt_seq', 'mt_docs', 'mt_accounts', 'mt_jobs', 'mt_sms', 'mt_sms_orders', 'rs_meta', 'rs_docs', 'rs_accounts', 'rs_jobs'];
+const DATA = ['mt_shops', 'mt_seq', 'mt_docs', 'mt_accounts', 'mt_jobs', 'mt_sms', 'mt_sms_orders', 'mt_msgs', 'mt_msg_seen', 'rs_meta', 'rs_docs', 'rs_accounts', 'rs_jobs'];
 const KVS = ['shared_sms', 'shared_pay', 'nudge'], BATCH = 12 * 1024 * 1024;
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
 const row = async (sql, a) => (await mysql.getPool().execute(sql, a || []))[0];

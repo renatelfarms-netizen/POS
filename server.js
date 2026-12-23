@@ -827,6 +827,20 @@ async function api(req, res, url) {
     if (!s || s.locked || isPaused(s) || !(await pwOK(pw, s.pin))) return send(res, 401, { error: 'That password is not right.' });
     await right([vk], []); return send(res, 200, { ok: true, name: s.name });
   }
+  // Messages from the platform (pop-up and bell menu). Each person has their own read marks.
+  if (req.method === 'GET' && url === '/api/notices' && who.staff) {
+    try {
+      const L = msgsFor(await allMsgs(), T().shop, who.staff).slice(0, 50), seen = new Set(await sbCall('mt_msg_mine', { p_shop: SID(), p_staff: who.staff.id }));
+      return send(res, 200, { v: msgVer(L), list: L.map((m) => ({ id: m.id, kind: m.kind, title: m.title, body: m.body, at: m.at, read: seen.has(m.id), popup: m.popup && Date.now() - m.at < 14 * 864e5 })) });
+    } catch (e) { console.error('notices', e.message); return send(res, 502, { error: 'Could not load the messages.' }); }
+  }
+  if (req.method === 'POST' && url === '/api/notices/read' && who.staff) {
+    let m; try { m = JSON.parse(await readBody(req)); } catch (e) { return send(res, 400, { error: 'Not valid data.' }); }
+    try {
+      const mine = new Set(msgsFor(await allMsgs(), T().shop, who.staff).map((x) => x.id)), ids = (Array.isArray(m && m.ids) ? m.ids : []).map(Number).filter((x) => mine.has(x)).slice(0, 50);
+      if (ids.length) await sbCall('mt_msg_seen', { p_shop: SID(), p_staff: who.staff.id, p_ids: ids }); return send(res, 200, { ok: true });
+    } catch (e) { console.error('notices read', e.message); return send(res, 502, { error: 'Could not save that.' }); }
+  }
   // Restoring or listing backups: shop code, or the owner / a manager logged in.
   const canRestore = who.code || ['owner', 'manager'].includes(who.staff.role);
   if (!canRestore && req.method === 'GET' && (url === '/api/backups' || url.startsWith('/api/backup/hosting/') || url.startsWith('/api/backup/supabase/'))) {
@@ -870,6 +884,7 @@ async function api(req, res, url) {
           for (const doc of pulled.docs) if (doc && doc.c !== 'shop' && doc.d) cleanDoc(doc.d); // numbers stay numbers on every screen
           for (const doc of pulled.docs) if (doc && doc.c === 'shop' && doc.id === 'main') { doc.d = stripShopDoc(doc.d); if (!own && doc.d && doc.d.set && doc.d.set.rc) doc.d.set.rc = 'hidden'; }
         }
+        if (pulled && typeof pulled === 'object' && who.staff) { try { pulled.msgv = msgVer(msgsFor(await allMsgs(), T().shop, who.staff)); } catch (e) {} } // changes when there is something new for this person
         if (pulled && typeof pulled === 'object') pulled.appv = APP_V; // open apps compare this and offer to load a new version
         return send(res, 200, pulled);
       }
@@ -1045,6 +1060,14 @@ async function behPage(req, res, code, rec) {
     '<table>' + (Array.isArray(d.r) ? d.r : []).map((x) => '<tr><td>' + h(x[0]) + '</td><td class="s">' + (r5(x[1]) ? '<span style="color:#d97706">' + stars(x[1]) + '</span> <span class="m">' + L[r5(x[1])] + '</span>' : '<span class="m">not rated</span>') + '</td></tr>').join('') + '</table>' +
     (d.rec ? '<div class="r"><b>Teacher’s recommendation</b><br>' + h(d.rec) + '</div>' : '') + '<p class="m" style="margin-top:14px">From ' + h(d.by || 'the class teacher') + ' · ' + h(new Date(d.ts || Date.now()).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })) + '. Please contact the school with any questions.</p></div></body></html>');
 }
+
+// ---- messages from the platform admin to the shops ----
+let msgC = { at: 0, L: [] };
+async function allMsgs(fresh) { if (fresh || Date.now() - msgC.at > 20000) msgC = { at: Date.now(), L: await sbCall('mt_msg_list', { p_days: 90 }) }; return msgC.L; }
+// What this person sees: messages for their shop (or for all), for their role, sent after the shop opened.
+const msgsFor = (L, shop, st) => L.filter((m) => (!m.shops || m.shops.includes(shop.id)) && (m.who === 'all' || st.role === 'owner' || (m.who === 'managers' && st.role === 'manager')) && m.at >= (Date.parse(shop.created_at) || 0));
+const msgVer = (L) => sha(L.map((m) => m.id).join()).slice(0, 10);
+const MSG_KIND = new Set(['update', 'important', 'offer', 'greeting']);
 
 // ---- one login for every shop: email + password take you straight into your own shop ----
 let listCache = { at: 0, L: [] };
@@ -1232,6 +1255,25 @@ async function platformApi(req, res, url) {
   if (url.startsWith('/api/platform/admin/')) {
     if (!(await adminOK(req))) return send(res, 401, { error: 'Log in as admin again.' });
     if (req.method === 'GET' && url === '/api/platform/admin/whoami') return send(res, 200, { forwardedFor: String(req.headers['x-forwarded-for'] || ''), realIpHeader: String(req.headers['x-real-ip'] || ''), socket: String(req.socket.remoteAddress || ''), usedIp: clientIp(req), hops: process.env.TRUST_PROXY_HOPS || '(not set)' });
+    if (url === '/api/platform/admin/messages') {
+      try {
+        if (req.method === 'POST') {
+          let m; try { m = JSON.parse(await readBody(req)); } catch (e) { return send(res, 400, { error: 'Not valid data.' }); }
+          if (m.del) { await sbCall('mt_msg_gone', { p_id: Math.trunc(+m.del) || 0 }); console.log('message #' + (Math.trunc(+m.del) || 0) + ' taken back'); }
+          else {
+            const title = String(m.title || '').replace(/\s+/g, ' ').trim(), body = String(m.body || '').replace(/\r/g, '').trim(), who = ['all', 'managers', 'owner'].includes(m.who) ? m.who : 'all';
+            if (!title || [...title].length > 80) return send(res, 400, { error: 'Type a title of up to 80 characters.' });
+            if (!body || [...body].length > 1000) return send(res, 400, { error: 'Type a message of up to 1,000 characters.' });
+            let to = null;
+            if (m.shops !== 'all') { const have = new Set((await allShops(true)).map((x) => x.id)); to = [...new Set((Array.isArray(m.shops) ? m.shops : []).map(String))].filter((x) => have.has(x)); if (!to.length) return send(res, 400, { error: 'Choose at least one shop.' }); }
+            const r = await sbCall('mt_msg_add', { p_kind: MSG_KIND.has(m.kind) ? m.kind : 'update', p_title: title, p_body: body, p_shops: to, p_who: who, p_popup: m.popup !== false });
+            console.log('message #' + r.id + ' sent to ' + (to ? to.length + ' shop' + (to.length > 1 ? 's' : '') : 'all shops'));
+          }
+        }
+        const L = await allMsgs(true), n = await sbCall('mt_msg_counts', {}), S = await allShops(false), nm = new Map(S.map((x) => [x.id, x.name])), open = S.filter((x) => x.status === 'active').length;
+        return send(res, 200, { open, list: L.map((m) => Object.assign({}, m, { shops: undefined, to: m.shops ? m.shops.map((x) => nm.get(x)).filter(Boolean) : null, seen: n[m.id] || { shops: 0, people: 0 } })) });
+      } catch (e) { console.error('messages', e.message); return send(res, 502, { error: 'Could not do that right now. Try again.' }); }
+    }
     if (url === '/api/platform/admin/drive') {
       try {
         if (req.method === 'GET') return send(res, 200, await drive.status());

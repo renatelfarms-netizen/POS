@@ -94,6 +94,11 @@ main{padding-bottom:84px}.pt{font-size:18px}}
 .form{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}
 #modal{position:fixed;inset:0;background:rgba(0,0,0,.5);display:none;align-items:center;justify-content:center;padding:16px;z-index:20}
 #modal.on{display:flex}
+#bell{position:relative}#belln{position:absolute;top:-6px;right:-6px;min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:#dc2626;color:#fff;font:700 11px/18px system-ui,sans-serif;text-align:center}
+#npop{position:fixed;inset:0;background:rgba(0,0,0,.5);display:none;align-items:center;justify-content:center;padding:16px;z-index:30}#npop.on{display:flex}#npop>.card{width:100%;max-width:400px;max-height:85vh;overflow:auto;text-align:center;padding:24px 20px;border-radius:18px;animation:npIn .28s ease-out}
+#npop .ic{font-size:44px;line-height:1.1}#npop h2{margin:10px 0 6px;font-size:20px}.ntb{white-space:pre-wrap;overflow-wrap:anywhere;margin:0;line-height:1.5}#npop.imp>.card{border:2px solid #d97706}
+.nti{display:flex;gap:10px;text-align:left;padding:12px 0;border-top:1px solid var(--bd)}.nti .ic{font-size:22px}.nti.new b::after{content:'New';margin-left:8px;background:#dc2626;color:#fff;font-size:11px;padding:1px 7px;border-radius:9px;vertical-align:2px}
+@keyframes npIn{from{transform:translateY(18px) scale(.97);opacity:0}to{transform:none;opacity:1}}@media (prefers-reduced-motion:reduce){#npop>.card{animation:none}}@media print{#npop{display:none!important}}
 #dlg{position:fixed;inset:0;background:rgba(0,0,0,.5);display:none;align-items:center;justify-content:center;padding:16px;z-index:21}#dlg.on{display:flex}#ask{position:fixed;inset:0;background:rgba(0,0,0,.45);display:none;align-items:center;justify-content:center;padding:16px;z-index:40}#ask.on{display:flex}#ask>.card{width:100%;max-width:400px}.askm{margin:0;font-size:15px;line-height:1.45}#dlg>.card{width:100%;max-width:460px;max-height:90vh;overflow:auto}#dlg>.card.wide{max-width:900px}
 .lgw{max-width:440px;margin:0 auto;padding:26px 0 24px}.lgh{text-align:center;margin-bottom:16px}
 .lgl{width:76px;height:76px;border-radius:22px;margin:0 auto 10px;display:grid;place-items:center;font-size:40px;background:var(--card);border:1px solid var(--bd);box-shadow:0 4px 16px rgba(0,0,0,.07);overflow:hidden}.lgl img{max-width:88%;max-height:88%;object-fit:contain}
@@ -245,13 +250,14 @@ input[type=number]::-webkit-inner-spin-button,input[type=number]::-webkit-outer-
 <body>
 <header>
 <b><img src="/logo-icon.svg" alt="" width="22" height="22" style="vertical-align:-5px;border-radius:6px" onerror="this.replaceWith('🛍️')"> <span id="brand">Renatel Shop</span></b>
-<span id="sync" class="mut ln" title="Where your shop data is saved"></span><button class="btn sm" id="brsw" onclick="brDlg()" hidden></button><button class="btn sm" id="who" onclick="userMenu()" hidden></button><button id="cpw" onclick="pinDlg()" hidden></button><button id="lo" onclick="logout()" hidden></button>
+<span id="sync" class="mut ln" title="Where your shop data is saved"></span><button class="btn sm" id="brsw" onclick="brDlg()" hidden></button><button class="btn sm" id="bell" onclick="ntMenu()" aria-label="Messages" title="Messages" hidden>🔔<span id="belln" hidden></span></button><button class="btn sm" id="who" onclick="userMenu()" hidden></button><button id="cpw" onclick="pinDlg()" hidden></button><button id="lo" onclick="logout()" hidden></button>
 </header>
 <nav id="tabs"></nav>
 <main id="app"></main>
 <nav id="bnav"></nav>
 <div id="modal"><div><div id="receipt"></div><div id="rbtns" style="display:flex;gap:8px;margin-top:8px;justify-content:center;flex-wrap:wrap"></div></div></div>
 <div id="dlg"><div class="card" id="dlgc"></div></div>
+<div id="npop" role="dialog" aria-modal="true" aria-labelledby="np_t"></div>
 <div id="ask"></div>
 <div id="toast"></div>
 <script>
@@ -348,7 +354,7 @@ function webDb(){idFill();const subs={},errs=[];let since=0,first=true,stop=fals
  const snap=L=>({docChanges:()=>L.map(d=>({type:d.x?'removed':'modified',doc:{id:d.id,data:()=>d.d}})),metadata:{fromCache:false}});
  async function poll(){if(stop||busyP)return;clearTimeout(timer);if(!webAuth()){stop=true;return}busyP=true;
   try{const acc={};let more=true;
-   while(more){const j=await call('/api/db?since='+since);if(j.appv)appvCheck(j.appv);(j.docs||[]).forEach(d=>(acc[d.c]=acc[d.c]||[]).push(d));since=j.rev||since;more=!!j.more;
+   while(more){const j=await call('/api/db?since='+since);if(j.appv)appvCheck(j.appv);if(j.msgv)ntCheck(j.msgv);(j.docs||[]).forEach(d=>(acc[d.c]=acc[d.c]||[]).push(d));since=j.rev||since;more=!!j.more;
     if(!first)for(const c in acc){(subs[c]||[]).forEach(f=>f(snap(acc[c])));delete acc[c]}}
    if(first){first=false;Object.keys(subs).forEach(c=>subs[c].forEach(f=>f(snap(acc[c]||[]))))}
    if(ready&&cstate=='offline'){cstate=dirty?'error':'saved';syncUI();if(dirty)cloudSave()}
@@ -366,12 +372,27 @@ function webDb(){idFill();const subs={},errs=[];let since=0,first=true,stop=fals
   if(!ready){ch.forEach(p=>pend.add(p));if(seen.size==COLS.length){clearTimeout(to);firstLoad()}}else if(ch.length)applyRemote(ch)},
   e=>{if(e&&(e.code=='revoked'||e.code=='not_granted')){cloud=null;cstate='off';syncUI()}else{cstate='offline';syncUI()}}))})();
 
+// ---- messages from Tessa POS: a pop-up once, then kept under the bell ----
+// The pop-up waits until nobody is in the middle of something: no items in the cart, nothing being typed, no window open.
+let NT=[],ntV='',ntFor=null,ntBusy=false;const NTK={update:'✨',important:'⚠️',offer:'🎁',greeting:'🎉'};
+const ntIc=n=>NTK[n.kind]||'📣',ntAt=t=>new Date(t).toLocaleString('en-GB',{day:'numeric',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'});
+async function ntCall(p,b){const r=await fetch(p,{method:b?'POST':'GET',cache:'no-store',headers:Object.assign(authH(),{'Content-Type':'application/json'}),body:b?JSON.stringify(b):undefined});if(!r.ok)throw new Error('messages '+r.status);return r.json()}
+async function ntCheck(v){if(!me||ntBusy||(v===ntV&&ntFor===me.id))return;ntBusy=true;const who=me.id;try{const j=await ntCall('/api/notices');if(me&&me.id===who){NT=j.list;ntV=v;ntFor=who;ntBell()}}catch(e){}ntBusy=false}
+function ntBell(){const b=$('#bell');if(!b)return;const on=!!me&&!!SHOP,n=on&&ntFor===me.id?NT.filter(x=>!x.read).length:0;b.hidden=!on;const c=$('#belln');c.hidden=!n;c.textContent=n>9?'9+':n;b.setAttribute('aria-label',n?n+' new message'+(n>1?'s':''):'Messages');if(!on)$('#npop').classList.remove('on')}
+function ntRead(ids){const L=NT.filter(x=>ids.includes(x.id)&&!x.read);if(!L.length)return;L.forEach(x=>x.read=true);ntBell();ntCall('/api/notices/read',{ids:L.map(x=>x.id)}).catch(()=>{L.forEach(x=>x.read=false);ntBell()})}
+function ntFree(){try{return !!me&&ntFor===me.id&&!document.hidden&&!cart.length&&!ob&&!busy()&&!['dlg','ask','modal','npop'].some(i=>$('#'+i).classList.contains('on'))}catch(e){return false}}
+function ntPop(){if(!ntFree())return;const n=NT.filter(x=>x.popup&&!x.read&&!x.shown).pop();if(!n)return;const p=$('#npop'),more=NT.filter(x=>x.popup&&!x.read&&!x.shown).length-1;n.shown=true;
+ p.className=n.kind=='important'?'on imp':'on';p.innerHTML=`<div class="card"><div class="ic" aria-hidden="true">${ntIc(n)}</div><h2 id="np_t">${esc(n.title)}</h2><p class="ntb">${esc(n.body)}</p><p class="mut ln" style="margin:12px 0 14px">From Tessa POS · kept in your 🔔 messages</p><button class="btn pri" id="np_ok" style="width:100%;padding:12px" onclick="ntOk(${n.id})">${more?'Next ('+more+' more)':'OK, got it'}</button></div>`;$('#np_ok').focus()}
+function ntOk(i){$('#npop').className='';ntRead([i]);setTimeout(ntPop,250)}
+setInterval(ntPop,3000);
+function ntMenu(){const L=NT.slice();$('#dlgc').innerHTML=`<div style="display:flex;align-items:center"><b style="flex:1">🔔 Messages from Tessa POS</b><button class="btn sm" onclick="$('#dlg').classList.remove('on')">Close</button></div><div style="margin-top:10px">${L.map(n=>`<div class="nti${n.read?'':' new'}"><div class="ic" aria-hidden="true">${ntIc(n)}</div><div style="min-width:0"><b>${esc(n.title)}</b><p class="ntb">${esc(n.body)}</p><small class="mut">${ntAt(n.at)}</small></div></div>`).join('')||'<p class="mut" style="padding:14px 0;margin:0">No messages yet. News and updates from Tessa POS are kept here.</p>'}</div>`;$('#dlg').classList.add('on');ntRead(L.map(n=>n.id))}
+
 const prod=i=>db.products.find(p=>p.id==i), cu=i=>db.customers.find(c=>c.id==i);
 
 
 const TABS={sell:'🛒 Sell',cust:'👥 Customers',inv:'📦 Inventory',exp:'💸 Expenses',rep:'📊 Reports',staff:'🔐 Staff & activity',po:'🧾 Purchases',docs:'📄 Receipts & invoices'},OWN=['inv','exp','rep','staff','set'],GROUPS=[['Sales',['sell','docs','cust','del']],['Manage',['inv','po','exp']],['Insights',['rep']],['Admin',['staff','set']]];
 function render(){document.body.classList.remove('lgmode');setTimeout(meSave,0);
- $('#who').textContent=me?'👤 '+me.name+' ▾':'';$('#who').hidden=!me;$('#brand').textContent=db.set.name;document.title=db.set.name+' POS';applyTheme();
+ $('#who').textContent=me?'👤 '+me.name+' ▾':'';$('#who').hidden=!me;ntBell();$('#brand').textContent=db.set.name;document.title=db.set.name+' POS';applyTheme();
  const ok=t=>!!me&&staffTabs(me).includes(t);
  if(me){brCheck();const ob=staffBranches(me).length>1;$('#brsw').hidden=false;$('#brsw').textContent='📍 '+BRN()+(ob?' ▾':'');$('#brsw').style.cursor=ob?'pointer':'default'}else $('#brsw').hidden=true;
  if(me)navHTML();else{$('#tabs').innerHTML='';$('#bnav').innerHTML=''}

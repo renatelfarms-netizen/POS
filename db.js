@@ -25,13 +25,15 @@ const TABLES = {
   mt_otp: `shop_id CHAR(36) NOT NULL, k VARCHAR(190) NOT NULL, h TEXT NOT NULL, exp BIGINT NOT NULL, tries INT NOT NULL, sent BIGINT NOT NULL, PRIMARY KEY (shop_id, k)`,
   mt_jobs: `shop_id CHAR(36) NOT NULL, k VARCHAR(200) NOT NULL, at BIGINT NOT NULL, PRIMARY KEY (shop_id, k), KEY mt_jobs_at (at)`,
   mt_hits: `k CHAR(64) NOT NULL PRIMARY KEY, n INT NOT NULL, at BIGINT NOT NULL, until_at BIGINT NOT NULL, KEY mt_hits_at (at)`,
+  mt_msgs: `id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY, kind VARCHAR(20) NOT NULL, title VARCHAR(120) NOT NULL, body TEXT NOT NULL, shops LONGTEXT NULL, who VARCHAR(20) NOT NULL, popup TINYINT NOT NULL, created_at BIGINT NOT NULL, gone_at BIGINT NULL, KEY mt_msgs_at (created_at)`,
+  mt_msg_seen: `shop_id CHAR(36) NOT NULL, msg_id BIGINT NOT NULL, staff_id BIGINT NOT NULL, seen_at BIGINT NOT NULL, PRIMARY KEY (shop_id, msg_id, staff_id), KEY mt_msg_seen_msg (msg_id)`,
   mt_kv: `k VARCHAR(60) NOT NULL PRIMARY KEY, v LONGTEXT NOT NULL, updated_at BIGINT NOT NULL`,
   site_secrets: `name VARCHAR(60) NOT NULL PRIMARY KEY, value TEXT NOT NULL, updated_at BIGINT NOT NULL`,
   mt_sms: `shop_id CHAR(36) NOT NULL, ym CHAR(7) NOT NULL, used INT NOT NULL, PRIMARY KEY (shop_id, ym)`,
   mt_sms_orders: `id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY, shop_id CHAR(36) NOT NULL, gh DECIMAL(12,2) NOT NULL, sms INT NOT NULL, months INT NOT NULL, txid VARCHAR(60) NOT NULL, payer VARCHAR(80) NOT NULL, phone VARCHAR(20) NOT NULL, by_name VARCHAR(80) NOT NULL,
     status VARCHAR(20) NOT NULL, note VARCHAR(200) NOT NULL, at BIGINT NOT NULL, done_at BIGINT NULL, KEY mt_sms_orders_shop (shop_id, at)`
 };
-const SHOP_TABLES = ['mt_docs', 'mt_seq', 'mt_backups', 'mt_photos', 'mt_accounts', 'mt_ssecrets', 'mt_otp', 'mt_jobs', 'mt_sms', 'mt_sms_orders'];
+const SHOP_TABLES = ['mt_docs', 'mt_seq', 'mt_backups', 'mt_photos', 'mt_accounts', 'mt_ssecrets', 'mt_otp', 'mt_jobs', 'mt_sms', 'mt_sms_orders', 'mt_msg_seen'];
 
 // ---- connection ----
 let pool = null, ready = null;
@@ -382,6 +384,21 @@ const F = {
     if (!r.affectedRows) return { error: 'This order was already handled.' };
     return orderRow(await db().one('SELECT * FROM mt_sms_orders WHERE id = ?', [a.p_id]));
   },
+
+  // ---- messages from the platform to the shops (pop-up and bell menu) ----
+  // shops = null means every shop. A message that is taken back keeps its row with gone_at.
+  async mt_msg_list(a) {
+    return (await db().all('SELECT * FROM mt_msgs WHERE gone_at IS NULL AND created_at > ? ORDER BY id DESC LIMIT 200', [Date.now() - int(a.p_days, 90) * DAY]))
+      .map((r) => ({ id: Number(r.id), kind: r.kind, title: r.title, body: r.body, shops: parse(r.shops), who: r.who, popup: !!r.popup, at: Number(r.created_at) }));
+  },
+  async mt_msg_add(a) {
+    const r = await db().run('INSERT INTO mt_msgs (kind, title, body, shops, who, popup, created_at, gone_at) VALUES (?, ?, ?, ?, ?, ?, ?, NULL)', [a.p_kind, a.p_title, a.p_body, a.p_shops ? JSON.stringify(a.p_shops) : null, a.p_who, a.p_popup ? 1 : 0, Date.now()]);
+    return { ok: true, id: Number(r.insertId) };
+  },
+  async mt_msg_gone(a) { return { ok: (await db().run('UPDATE mt_msgs SET gone_at = ? WHERE id = ? AND gone_at IS NULL', [Date.now(), a.p_id])).affectedRows > 0 }; },
+  async mt_msg_seen(a) { for (const id of a.p_ids) await db().run('INSERT IGNORE INTO mt_msg_seen (shop_id, msg_id, staff_id, seen_at) VALUES (?, ?, ?, ?)', [a.p_shop, id, a.p_staff, Date.now()]); return { ok: true }; },
+  async mt_msg_mine(a) { return (await db().all('SELECT msg_id FROM mt_msg_seen WHERE shop_id = ? AND staff_id = ?', [a.p_shop, a.p_staff])).map((r) => Number(r.msg_id)); },
+  async mt_msg_counts() { const o = {}; for (const r of await db().all('SELECT msg_id, COUNT(DISTINCT shop_id) AS shops, COUNT(*) AS people FROM mt_msg_seen GROUP BY msg_id')) o[r.msg_id] = { shops: Number(r.shops), people: Number(r.people) }; return o; },
 
   // ---- platform admin ----
   async mt_wd_list() {

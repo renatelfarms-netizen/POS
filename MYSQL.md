@@ -15,3 +15,7 @@ Password reset (login page): a code goes only to the exact email or phone that w
 
 ## Google Drive backup
 `/admin` → Drive backup makes a Google Apps Script. It fetches every table each night (`drive.js`; keys, codes and the admin password are left out) and new photos once. Restore into an empty database with `restore-drive.js`, then enter the Paystack, SMS and mail keys again. Test: `node test/drive-test.js`.
+
+## Messages to shops
+
+Written in /admin (📣 Messages). Tables `mt_msgs` (the messages) and `mt_msg_seen` (who read what). GET `/api/db` carries `msgv`, which changes when there is something new for that person; the app then loads `/api/notices`. Test: `node test/messages-test.js`.
