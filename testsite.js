@@ -33,10 +33,17 @@ async function copy(real) {
     await db.setup(); con = await db.getPool().getConnection();
     const [[l]] = await con.query("SELECT GET_LOCK('tessa_copy', 0) AS ok"); if (Number(l.ok) !== 1) return log('another server process is doing it');
     const [[done]] = await con.query("SELECT v FROM mt_kv WHERE k = 'round:copied'"); if (done) return log('already finished: ' + done.v);
-    let c = {}; try { const u = new URL(process.env.PG_URL.trim().replace(/\[[^\]]*\]/, 'x')); c = { host: u.hostname, port: +u.port || 5432, user: decodeURIComponent(u.username), database: u.pathname.slice(1) || 'postgres', password: process.env.PG_PASSWORD || decodeURIComponent(u.password) }; } catch (e) { return log('STOPPED: PG_URL is not a connection string'); }
-    if (!/\.(supabase\.com|supabase\.co)$/.test(c.host)) return log('STOPPED: PG_URL is not a Supabase address');
+    // The address from PG_URL; if that can't be read, this project's own session pooler (the address is not secret, the password is).
+    const L = [];
+    try { const u = new URL(process.env.PG_URL.trim().replace(/^["']|["']$/g, '').replace(/\[[^\]]*\]/, 'x')); if (/\.pooler\.supabase\.com$/.test(u.hostname) && u.username) L.push({ host: u.hostname, port: 5432, user: decodeURIComponent(u.username), database: 'postgres', password: process.env.PG_PASSWORD || decodeURIComponent(u.password) }); } catch (e) {}
+    if (!L.length) { log('PG_URL can not be used, trying the usual addresses'); for (const n of [1, 0]) L.push({ host: 'aws-' + n + '-eu-west-2.pooler.supabase.com', port: 5432, user: 'postgres.wjpihbyegdybnteiypcf', database: 'postgres', password: process.env.PG_PASSWORD }); }
     const r = await real(CA_URL, { signal: AbortSignal.timeout(20000) }); if (!r.ok) return log('STOPPED: could not get the Supabase certificate (' + r.status + ')');
-    const { Client } = require('pg'); pg = new Client(Object.assign(c, { ssl: { ca: await r.text() }, connectionTimeoutMillis: 20000 })); pg.on('error', (e) => log('connection: ' + e.message)); await pg.connect();
+    const { Client } = require('pg'), ca = await r.text();
+    for (const c of L) {
+      const p = new Client(Object.assign({}, c, { ssl: { ca }, connectionTimeoutMillis: 20000 })); p.on('error', (e) => log('connection: ' + e.message));
+      try { await p.connect(); pg = p; log('Supabase login on ' + c.host + ': works'); break; } catch (e) { log('Supabase login on ' + c.host + ': ' + e.message); await p.end().catch(() => {}); }
+    }
+    if (!pg) return log('STOPPED: could not log in to Supabase');
     log('started'); const [[n]] = await con.query('SELECT COUNT(*) n FROM mt_shops');
     const out = await require('./migrate').run(pg, Number(n.n) ? 'again' : 'copy', log); // shops but no finished mark = an earlier copy was cut off
     if (!out.bad) await con.query("REPLACE INTO mt_kv (k, v, updated_at) VALUES ('round:copied', ?, ?)", [new Date().toISOString(), Date.now()]);
