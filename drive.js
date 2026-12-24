@@ -4,6 +4,16 @@
 const crypto = require('crypto'), zlib = require('zlib'), fsp = require('fs/promises'), path = require('path');
 const mysql = require('./db');
 const DATA = ['mt_shops', 'mt_seq', 'mt_docs', 'mt_accounts', 'mt_jobs', 'mt_sms', 'mt_sms_orders', 'mt_msgs', 'mt_msg_seen', 'rs_meta', 'rs_docs', 'rs_accounts', 'rs_jobs'];
+// Mictobystar has its own database; it is added when MICTO_DB_NAME, MICTO_DB_USER and MICTO_DB_PASSWORD are set (only read, never changed).
+const MICTO = ['mc_meta', 'mc_docs', 'mc_accounts', 'mc_photos', 'mc_jobs'];
+const mictoOn = () => !!(process.env.MICTO_DB_NAME && process.env.MICTO_DB_USER && process.env.MICTO_DB_PASSWORD);
+async function micto() {
+  const con = await require('mysql2/promise').createConnection({ host: process.env.DB_HOST || '127.0.0.1', port: +process.env.DB_PORT || 3306, user: process.env.MICTO_DB_USER.trim(), password: process.env.MICTO_DB_PASSWORD, database: process.env.MICTO_DB_NAME.trim(), charset: 'utf8mb4_bin', connectTimeout: 15000, decimalNumbers: true });
+  try {
+    await con.query('START TRANSACTION READ ONLY'); const out = {}; for (const t of MICTO) out[t] = (await con.execute('SELECT * FROM ' + t))[0].map((r) => Object.assign({}, r)); await con.query('COMMIT');
+    if (!out.mc_docs.some((r) => r.c === 'shop' && r.id === 'main')) throw new Error('the shop record is missing'); return out;
+  } finally { await con.end().catch(() => {}); }
+}
 const KVS = ['shared_sms', 'shared_pay', 'nudge'], BATCH = 12 * 1024 * 1024;
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
 const row = async (sql, a) => (await mysql.getPool().execute(sql, a || []))[0];
@@ -13,17 +23,20 @@ const getKv = async (k) => { const r = (await row('SELECT v FROM mt_kv WHERE k =
 async function newCode() { await mysql.setup(); const c = crypto.randomBytes(32).toString('hex'); await setKv('drive_code', sha(c)); return c; }
 async function codeOK(c) { await mysql.setup(); const want = await getKv('drive_code'), got = sha(String(c || '')); return !!want && want.length === got.length && crypto.timingSafeEqual(Buffer.from(want), Buffer.from(got)); }
 const stop = async () => { await mysql.setup(); await row("DELETE FROM mt_kv WHERE k = 'drive_code'"); };
-async function status() { await mysql.setup(); const l = await getKv('drive_last'); return { on: !!(await getKv('drive_code')), last: l ? JSON.parse(l) : null }; }
+async function status() { await mysql.setup(); const l = await getKv('drive_last'); return { on: !!(await getKv('drive_code')), micto: mictoOn(), last: l ? JSON.parse(l) : null }; }
 
 // Every table at one and the same moment.
 async function data() {
   await mysql.setup();
+  // A problem with this one shop must not stop the backup of all the others; the admin page shows it.
+  let mc = null, mcErr = ''; if (mictoOn()) try { mc = await micto(); } catch (e) { mcErr = e.code || e.message; console.error('drive backup: Mictobystar left out: ' + mcErr); }
   return mysql.tx(async (q) => {
     const have = new Set(); for (const t of DATA) { try { await q.all('SELECT 1 FROM ' + t + ' LIMIT 1'); have.add(t); } catch (e) { if (e.code !== 'ER_NO_SUCH_TABLE' && !/no such table/.test(e.message)) throw e; } }
     const tables = {}, counts = {};
     for (const t of DATA) if (have.has(t)) { tables[t] = (await q.all('SELECT * FROM ' + t)).map((r) => Object.assign({}, r)); counts[t] = tables[t].length; }
     tables.mt_kv = (await q.all('SELECT * FROM mt_kv')).filter((r) => KVS.includes(r.k)).map((r) => Object.assign({}, r)); counts.mt_kv = tables.mt_kv.length;
-    return { gz: zlib.gzipSync(JSON.stringify({ format: 'tessa-drive-1', at: new Date().toISOString(), counts, tables })), counts };
+    if (mc) for (const t of MICTO) { tables[t] = mc[t]; counts[t] = mc[t].length; }
+    return { micto: mc ? mc.mc_docs.length : mictoOn() ? 'failed' : null, gz: zlib.gzipSync(JSON.stringify({ format: 'tessa-drive-1', at: new Date().toISOString(), counts, tables })), counts };
   });
 }
 // Photos never change, so each one is sent once: those added after the last one fetched ("time|name"), about 12 MB at a time.

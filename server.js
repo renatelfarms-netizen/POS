@@ -1247,7 +1247,7 @@ async function platformApi(req, res, url) {
       const part = q.get('part') === 'photos' ? 'photos' : 'data', out = part === 'data' ? await drive.data() : await drive.photos(PHOTO_DIR, q.get('after'));
       console.log('drive backup: ' + part + (out ? ' ' + Math.ceil(out.gz.length / 1024) + ' KB' : ' nothing new'));
       if (!out) { res.writeHead(204, Object.assign({ 'Cache-Control': 'no-store' }, HEADERS)); return res.end(); }
-      if (part === 'data') await drive.done({ kb: Math.ceil(out.gz.length / 1024), shops: out.counts.mt_shops });
+      if (part === 'data') await drive.done({ kb: Math.ceil(out.gz.length / 1024), shops: out.counts.mt_shops, micto: out.micto });
       res.writeHead(200, Object.assign({ 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store, no-transform', 'X-Sha256': crypto.createHash('sha256').update(out.gz).digest('hex'), 'Content-Length': out.gz.length }, out.next ? { 'X-Next': out.next, 'X-Count': out.n, 'X-More': out.more ? '1' : '0' } : {}, HEADERS));
       return res.end(out.gz);
     } catch (e) { console.error('drive backup', e.message); return send(res, 502, { error: 'Could not make the backup.' }); }

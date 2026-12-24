@@ -231,8 +231,8 @@ async function msDel(id){if(!confirm('Take this message back? It disappears from
 let DRVS='';
 async function drvDlg(){const p=ovOpen('<p>Loading…</p>');let s;try{s=await api('drive')}catch(e){p.innerHTML='<p class="msg">'+esc(e.message)+'</p>';return}
  p.innerHTML=`<div class="top"><h2>☁️ Google Drive backup</h2><span class="sp"></span><button class="btn" onclick="$('#ov').remove()">Close</button></div>
- <p><b>${s.last?'Last backup: '+new Date(s.last.at).toLocaleString('en-GB')+' · '+num(s.last.shops)+' shops':s.on?'Script made. No backup has been fetched yet.':'Not set up yet.'}</b></p>
- <p style="color:var(--mut)">Every night at about 2am, a copy of every shop (Tessa POS and renatel.shop) is saved in your own Google Drive. It holds customer details and sales, so keep the folder private. Payment, SMS and email keys are not in it.</p>
+ <p><b>${s.last?'Last backup: '+new Date(s.last.at).toLocaleString('en-GB')+' · '+num(s.last.shops)+' shops':s.on?'Script made. No backup has been fetched yet.':'Not set up yet.'}</b></p>${s.last&&s.last.micto=='failed'?'<p class="msg">Mictobystar was not in the last backup. Check its MICTO_DB settings.</p>':s.last&&s.last.micto?'<p>✓ Mictobystar is included.</p>':s.micto?'<p>Mictobystar will be in the next backup.</p>':''}
+ <p style="color:var(--mut)">Every night at about 2am, a copy of every shop (Tessa POS${s.micto?', renatel.shop and Mictobystar':' and renatel.shop'}) is saved in your own Google Drive. It holds customer details and sales, so keep the folder private. Payment, SMS and email keys are not in it.</p>
  <label style="display:block">Your admin password<br><input id="dr_p" type="password" autocomplete="current-password" style="width:100%"></label><p class="msg" id="dr_m"></p>
  <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn pri" onclick="drvMake()">${s.on?'Make a new script':'Make my script'}</button>${s.on?'<button class="btn bad" onclick="drvMake(1)">Stop the backup</button>':''}</div>${s.on?'<p style="color:var(--mut);font-size:.85rem">A new script makes the old one stop working.</p>':''}
  <div id="dr_s"></div>`}
