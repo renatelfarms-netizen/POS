@@ -246,7 +246,7 @@ async function snapshotNow(label, force) {
   const out = {};
   // The same backup is never saved twice in a row (hostSave and site_backup_save skip an unchanged copy).
   try { out.hosting = await hostSave(SNAP_DEV, label, raw, digest, cnt); } catch (e) { console.error('hosting backup', e.message); out.hosting = { error: 'Could not save on the hosting.' }; }
-  try { out.supabase = await sbSave(SNAP_DEV, label, raw, digest, cnt); } catch (e) { console.error('supabase backup', e.message); out.supabase = { error: 'Could not save in Supabase.' }; }
+  try { out.supabase = await sbSave(SNAP_DEV, label, raw, digest, cnt); } catch (e) { console.error('supabase backup', e.message); out.supabase = { error: 'Could not save in the database.' }; }
   if (force && out.hosting.skipped && out.supabase.skipped) out.same = true;
   if (!out.hosting.error && !out.supabase.error) snapLast.set(SID(), digest);
   return out;
@@ -972,7 +972,7 @@ async function api(req, res, url) {
         for (const x of (await sbCall('site_backup_list', {})) || []) {
           if (x.device === SNAP_DEV) list.push({ source: 'supabase', id: String(x.id), at: new Date(x.created_at).toISOString(), name: x.device_name, counts: x.counts, size: x.size_bytes, sha256: x.sha256 });
         }
-      } catch (e) { console.error('supabase list', e.message); supabaseError = 'Could not reach Supabase.'; }
+      } catch (e) { console.error('supabase list', e.message); supabaseError = 'Could not reach the database.'; }
     }
     list.sort((a, b) => b.at.localeCompare(a.at));
     return send(res, 200, { ok: true, backups: list, supabaseError, every: SNAP_MIN });
