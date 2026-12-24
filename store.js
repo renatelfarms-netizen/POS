@@ -96,7 +96,7 @@ module.exports = function store(d) {
     }
     prodAt = Date.now();
   }
-  const forSale = (p) => p && !p.hideOnline && p.price > 0 && !p.rx;
+  const forSale = (p) => p && !p.hideOnline && p.price > 0 && !p.rx && !p.svc; // services have no stock, so they cannot be ordered online
   // pharmacy shops: stock past its expiry date (per batch) is never sold online
   const avail = (p) => { const t = new Date().toISOString().slice(0, 10), x = (Array.isArray(p.lots) ? p.lots : []).filter((l) => l && l.exp && l.exp < t).reduce((a, l) => a + (+l.q || 0), 0); return Math.max(0, (p.stock || 0) - x); };
   async function listed(b, fresh) {
