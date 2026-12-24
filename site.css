@@ -1,5 +1,5 @@
 /* Shared look for the Tessa POS main, login and register pages */
-:root{--ac:#0f6e56;--ac2:#14a37f;--tx:#14201b;--mut:#5d6b65;--bd:#e3e7e4;--bg:#f6f5f1;--card:#fff;--bad:#c2410c;--r:16px}
+:root{--ac:#0f6e56;--ac2:#14a37f;--tx:#14201b;--mut:#5d6b65;--bd:#e3e7e4;--bg:#f3f7f5;--card:#fff;--bad:#c2410c;--r:16px}
 *{box-sizing:border-box}html{scroll-behavior:smooth}
 body{margin:0;font:16px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:var(--tx);background:var(--bg)}
 a{color:var(--ac)}
@@ -57,3 +57,4 @@ input.bad{border-color:var(--bad)}
 .logo span,.btn{white-space:nowrap}
 @media (max-width:600px){header .wrap{gap:8px}header nav{gap:4px}header .btn{padding:8px 12px;font-size:.9rem;border-radius:10px}.logo i{width:30px;height:30px}}
 @media (max-width:360px){.logo span{display:none}}
+.xm-on header{padding-top:14px}
