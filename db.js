@@ -398,6 +398,8 @@ const F = {
   async mt_msg_gone(a) { return { ok: (await db().run('UPDATE mt_msgs SET gone_at = ? WHERE id = ? AND gone_at IS NULL', [Date.now(), a.p_id])).affectedRows > 0 }; },
   async mt_msg_seen(a) { for (const id of a.p_ids) await db().run('INSERT IGNORE INTO mt_msg_seen (shop_id, msg_id, staff_id, seen_at) VALUES (?, ?, ?, ?)', [a.p_shop, id, a.p_staff, Date.now()]); return { ok: true }; },
   async mt_msg_mine(a) { return (await db().all('SELECT msg_id FROM mt_msg_seen WHERE shop_id = ? AND staff_id = ?', [a.p_shop, a.p_staff])).map((r) => Number(r.msg_id)); },
+  // Which shops opened which message, and when they first did.
+  async mt_msg_seen_by() { return (await db().all('SELECT msg_id, shop_id, MIN(seen_at) AS first_at FROM mt_msg_seen GROUP BY msg_id, shop_id')).map((r) => ({ msg: Number(r.msg_id), shop: r.shop_id, at: Number(r.first_at) })); },
   async mt_msg_counts() { const o = {}; for (const r of await db().all('SELECT msg_id, COUNT(DISTINCT shop_id) AS shops, COUNT(*) AS people FROM mt_msg_seen GROUP BY msg_id')) o[r.msg_id] = { shops: Number(r.shops), people: Number(r.people) }; return o; },
 
   // ---- platform admin ----

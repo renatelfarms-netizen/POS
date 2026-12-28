@@ -1271,7 +1271,13 @@ async function platformApi(req, res, url) {
           }
         }
         const L = await allMsgs(true), n = await sbCall('mt_msg_counts', {}), S = await allShops(false), nm = new Map(S.map((x) => [x.id, x.name])), open = S.filter((x) => x.status === 'active').length;
-        return send(res, 200, { open, list: L.map((m) => Object.assign({}, m, { shops: undefined, to: m.shops ? m.shops.map((x) => nm.get(x)).filter(Boolean) : null, seen: n[m.id] || { shops: 0, people: 0 } })) });
+        // Who opened each message (shop and time), and which open shops it was sent to have not opened it yet.
+        const by = await sbCall('mt_msg_seen_by', {});
+        const views = (m) => {
+          const R = by.filter((x) => x.msg === m.id && nm.has(x.shop)).sort((a, b) => b.at - a.at), got = new Set(R.map((x) => x.shop));
+          return { viewed: R.map((x) => ({ name: nm.get(x.shop), at: x.at })), waiting: S.filter((x) => x.status === 'active' && !got.has(x.id) && (!m.shops || m.shops.includes(x.id)) && m.at >= (Date.parse(x.created_at) || 0)).map((x) => x.name) };
+        };
+        return send(res, 200, { open, list: L.map((m) => Object.assign({}, m, views(m), { shops: undefined, to: m.shops ? m.shops.map((x) => nm.get(x)).filter(Boolean) : null, seen: n[m.id] || { shops: 0, people: 0 } })) });
       } catch (e) { console.error('messages', e.message); return send(res, 502, { error: 'Could not do that right now. Try again.' }); }
     }
     if (url === '/api/platform/admin/drive') {
