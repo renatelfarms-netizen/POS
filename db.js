@@ -110,7 +110,7 @@ const touch = (q, shop, c, id, rev) => q.run('UPDATE mt_docs SET rev = ? WHERE s
 const kv = async (k) => { const r = await db().one('SELECT v FROM mt_kv WHERE k = ?', [k]); return r ? r.v : null; };
 const siteSecret = async (n) => { const r = await db().one('SELECT value FROM site_secrets WHERE name = ?', [n]); return r ? r.value : null; };
 const hitKey = (k) => crypto.createHash('sha256').update(String(k)).digest('hex');
-const KV = new Set(['admin_pw', 'shared_sms', 'shared_pay', 'nudge']);
+const KV = new Set(['admin_2fa', 'admin_pw', 'shared_sms', 'shared_pay', 'nudge']);
 const smsFree = async () => { const c = parse(await kv('shared_sms')) || {}; return Math.max(0, int(c.free, 10)); };
 const month = () => new Date().toISOString().slice(0, 7);
 

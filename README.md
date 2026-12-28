@@ -39,6 +39,10 @@ A login token from one shop is refused by every other shop.
 - Customer logins, signed links, photos, keys, one-time codes and jobs are kept apart by shop (`schema_shop_features.sql`).
 - **Emails shops write themselves** (`/api/mail/send`: reports and test emails) can't be used for scams: only staff with the Reports screen may send, plain text only with web links removed, PDF attachments only, a closing line saying which shop sent it, no official-looking sender names (`OFFICIAL`), and the daily limit counts people written to. In shops opened from `MAIL_CONFIRM_FROM` (default 28 Dec 2026) the sender first confirms their own email with a code (`/api/mail/confirm`, kept in the server-only doc `platMail`). Test: `abuse-test.js`.
 - **The admin login can't be closed by strangers.** A browser that has logged in at `/admin` keeps a signed, HttpOnly mark (`mt_admdev`, 180 days) and has its own limit of 8 tries; everyone else shares the site-wide limit of 30. The mark alone opens nothing.
+- **Admin login code** (`/admin` → 🔐 Login code): after the password, a 6-digit code goes to the admin's phone from the shared SMS account, with an optional backup email. Asked on a browser that has not passed one in 30 days (`mt_adm2` cookie; a new password, phone or email asks again). Kept in `mt_kv` 'admin_2fa'. Locked out: set `ADMIN_2FA_OFF=1` on the hosting and restart.
+- **Cost prices** only go to the owner and staff with the Stock, Purchases, Warehouse, Expenses or Reports screens (`seesCost`). Others get products and sales without `cost` and no purchase orders; the server fills the cost in again when they save (`fillCost`).
+- **The online shop's password reset** gives the same answers for every phone number, with or without an account. (Creating an account still says when a number is taken.)
+- **Script rules (CSP) are enforced**: own scripts plus the two exact PDF files on cdnjs, and pages can only send data to this site. A new outside script or service must be added to `HEADERS`. Test for all of these: `hardening-test.js`.
 
 ## Files
 - `server.js` web server (no dependencies)

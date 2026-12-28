@@ -766,7 +766,7 @@ table{width:100%;border-collapse:collapse;margin:8px 0}td{padding:9px 0;border-b
         const ph = normPhone(m.phone);
         if (!allow(req, 20, 'li') || (ph && !allow({ headers: {}, socket: {} }, 15, 'lp' + ph))) return send(res, 429, { error: 'Too many tries. Wait a while, then try again.' });
         const a = ph ? await acctGet(ph) : null;
-        if (!a || !(await checkPw(String(m.password || ''), a.pw))) return send(res, 401, { error: 'That phone number and password don’t match.' });
+        if (!(await checkPw(String(m.password || ''), a ? a.pw : 'x$00$' + '00'.repeat(32))) || !a) return send(res, 401, { error: 'That phone number and password don’t match.' });
         if (a.blocked) return send(res, 403, { error: 'This account is blocked. Please call the shop.' });
         return send(res, 200, { token: ctoken(ph), me: profile(ph, a) });
       }
@@ -819,26 +819,27 @@ table{width:100%;border-collapse:collapse;margin:8px 0}td{padding:9px 0;border-b
         const m = await json(req); const ph = m && normPhone(m.phone);
         if (!ph) return send(res, 400, { error: 'Enter the phone number of your account.' });
         if (!allow(req, 10, 'rc') || !allow({ headers: {}, socket: {} }, 6, 'lprc' + ph) || !daily('rcd:' + SCOPE() + ph, 12)) return send(res, 429, { error: 'Too many tries. Try again later.' }); // per phone too: the IP header can be faked
-        const a = await acctGet(ph), shop = await shopMain(false), nm = (shop && shop.set && shop.set.name) || 'Renatel Shop', sp = (shop && shop.set && shop.set.phone) || '';
-        if (!a) return send(res, 404, { error: 'No account uses that phone number. Create an account instead.' });
+        // The answer is the same whether or not the number has an account, and it is given before looking, so strangers can't find out who shops here.
         const sms = await smsReady(), via = m.via === 'email' || !sms ? 'email' : 'sms';
-        if (via === 'email' && !a.email) return send(res, 400, { error: sms ? 'This account has no email. Choose “Text me a code” instead.' : 'This account has no email for a reset code.' + (sp ? ' Call the shop on ' + sp + ' for help.' : ' Call the shop for help.') });
-        let code; try { code = await otpIssue('cust:' + ph); } catch (e) { return send(res, e.code || 502, { error: e.message }); }
+        let code; try { code = await otpIssue('cust:' + ph); } catch (e) { return send(res, e.code || 502, { error: e.code ? e.message : 'The code could not be sent. Try again later.' }); }
+        send(res, 200, { ok: true, via, to: via === 'sms' ? ph.slice(0, 3) + '•••' + ph.slice(-3) : 'the email on the account', sms });
         try {
+          const a = await acctGet(ph); if (!a || (via === 'email' && !a.email)) return;
+          const shop = await shopMain(false), nm = (shop && shop.set && shop.set.name) || 'Renatel Shop';
           if (via === 'sms') { await sendSms(ph, otpSms(nm, code), { free: true }); smsSent.set(ph, Date.now()); } // reset codes are never blocked by the SMS allowance
           else await sendEmail({ to: [a.email], subject: nm + ' - your password reset code: ' + code, text: 'Hello ' + a.name + ',\n\nYour code to reset your ' + nm + ' online shop password is:\n\n    ' + code + '\n\nIt expires in 10 minutes. If you did not ask for this, ignore this email.' });
-        } catch (e) { await sbCall('otp_mark', { p_k: 'cust:' + ph, p_try: false }); console.log('reset code ' + via + ': ' + e.message); return send(res, 502, { error: 'The code could not be sent' + (via === 'sms' ? ' by SMS' : ' by email') + '. Try again later.' }); }
-        const [u, d] = String(a.email || '').split('@');
-        return send(res, 200, { ok: true, via, to: via === 'sms' ? ph.slice(0, 3) + '•••' + ph.slice(-3) : u.slice(0, 2) + '•••@' + d, email: !!a.email, sms });
+        } catch (e) { console.log('reset code ' + via + ': ' + e.message); }
+        return;
       }
       if (req.method === 'POST' && url === '/api/store/reset') {
         const m = await json(req); const ph = m && normPhone(m.phone), a = ph ? await acctGet(ph) : null;
-        if (!a) return send(res, 400, { error: 'That code has expired. Send a new code.' });
+        if (!ph) return send(res, 400, { error: 'Enter the phone number of your account.' });
         if (pwRule(m.password)) return send(res, 400, { error: pwRule(m.password) });
         const r = await otpCheck('cust:' + ph, m.code);
         if (r === 'expired') return send(res, 400, { error: 'That code has expired. Send a new code.' });
         if (r === 'locked') return send(res, 429, { error: 'Too many wrong codes. Send a new code.' });
         if (r !== 'ok') return send(res, 401, { error: r > 0 ? 'That code is not right. ' + r + (r === 1 ? ' try' : ' tries') + ' left.' : 'That code is not right, and that was the last try. Send a new code.' });
+        if (!a) return send(res, 400, { error: 'That code has expired. Send a new code.' });
         a.pw = await hashPw(m.password); a.pwAt = Date.now(); delete a.rst; if (smsSent.get(ph)) { a.ver = true; smsSent.delete(ph); } if (a.blocked) return send(res, 403, { error: 'This account is blocked. Please call the shop.' });
         await acctPut(ph, a, false);
         return send(res, 200, { token: ctoken(ph), me: profile(ph, a) });

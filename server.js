@@ -34,13 +34,14 @@ const MAX_BODY = 25 * 1024 * 1024, SMALL_BODY = 256 * 1024; // big bodies only f
 const HEADERS = {
   'X-Content-Type-Options': 'nosniff',
   'X-Frame-Options': 'SAMEORIGIN',
-  'Content-Security-Policy': "base-uri 'self'; object-src 'none'; frame-ancestors 'self'; form-action 'self' https://checkout.paystack.com",
+  // Only this site's own scripts, pictures and server, and the two exact files of the PDF tool. A script smuggled into a page can't
+  // load more code from elsewhere or send data to another site.
+  'Content-Security-Policy': "default-src 'self'; script-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js; " +
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob:; media-src 'self' data: blob:; connect-src 'self'; frame-src 'self' blob: data:; worker-src 'self' blob:; " +
+    "base-uri 'self'; object-src 'none'; frame-ancestors 'self'; form-action 'self' https://checkout.paystack.com",
   'Permissions-Policy': 'camera=(self), microphone=(), geolocation=(self), payment=()',
   'Referrer-Policy': 'strict-origin-when-cross-origin',
-  'Strict-Transport-Security': 'max-age=31536000',
-  // Report-only for now: browsers log (in the console) any script that is not from this site, cdnjs or Paystack,
-  // without blocking it. Once nothing legitimate shows up, rename this header to enforce it.
-  'Content-Security-Policy-Report-Only': "script-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com https://js.paystack.co https://checkout.paystack.com"
+  'Strict-Transport-Security': 'max-age=31536000'
 };
 
 let cache = null;
@@ -389,7 +390,33 @@ const TOUCH = { customers: ['sell', 'docs', 'cust', 'del', 'cour'], products: ['
 const hasTab = (P, L) => L.some((t) => P.t.has(t));
 const DATA_COLS = { sales: 'recs', expenses: 'recs', products: 'one', customers: 'one', deliveries: 'recs', pos: 'recs', transfers: 'recs', trReq: 'recs', whPos: 'recs', whItems: 'one', remits: 'recs', students: 'one' };
 // Which screens need which data. Staff only download what their screens use (the owner gets everything).
-const SEE = { sales: ['sell', 'docs', 'cust', 'del', 'cour', 'rep'], customers: ['sell', 'docs', 'cust', 'del', 'cour', 'rep'], expenses: ['exp', 'rep', 'po'] };
+// Cost prices only go to people whose screens work with them (stock, purchases, warehouse, expenses, reports). Everyone else gets
+// products and sales without the cost; when they save a sale, the server fills the cost in again so profit stays right.
+const COST_TABS = ['inv', 'po', 'wh', 'exp', 'rep'], seesCost = (s) => !!s && (s.role === 'owner' || hasTab(powers(s), COST_TABS));
+function stripCost(c, d) {
+  const base = c.replace(/^accra_/, ''); if (!d || typeof d !== 'object') return d;
+  if (base === 'products' || base === 'whItems') delete d.cost;
+  if (base === 'sales') for (const r of Array.isArray(d.recs) ? d.recs : []) for (const i of (r && Array.isArray(r.items)) ? r.items : []) if (i && typeof i === 'object') delete i.cost;
+  return d;
+}
+async function fillCost(col, doc, cur) {
+  const base = col.replace(/^accra_/, ''), pf = col.startsWith('accra_') ? 'accra_' : '';
+  if (base === 'products' || base === 'whItems') { if (cur) keep(doc, cur, 'cost'); return; }
+  if (base !== 'sales') return;
+  const old = new Map(((cur && cur.recs) || []).map((r) => [r && r.id, r])), costs = new Map();
+  for (const r of Array.isArray(doc.recs) ? doc.recs : []) {
+    const was = ((old.get(r && r.id) || {}).items) || [];
+    for (const i of (r && Array.isArray(r.items)) ? r.items : []) {
+      if (!i || typeof i !== 'object') continue;
+      const o = (Array.isArray(was) ? was : []).find((x) => x && x.id === i.id && x.name === i.name) || (Array.isArray(was) ? was : []).find((x) => x && x.id === i.id);
+      if (o) { keep(i, o, 'cost'); continue; }
+      if (!i.id) { i.cost = 0; continue; }
+      if (!costs.has(i.id)) { const p = await sbCall('shop_db_get', { p_col: pf + 'products', p_id: 'p' + i.id }); costs.set(i.id, (p && +p.cost) || 0); }
+      i.cost = costs.get(i.id);
+    }
+  }
+}
+const SEE = { pos: COST_TABS, whPos: COST_TABS, sales: ['sell', 'docs', 'cust', 'del', 'cour', 'rep'], customers: ['sell', 'docs', 'cust', 'del', 'cour', 'rep'], expenses: ['exp', 'rep', 'po'] };
 function canSee(c, s) {
   const base = c.replace(/^accra_/, '');
   if (base === 'log') return !!s && s.role === 'manager';
@@ -924,6 +951,7 @@ async function api(req, res, url) {
           pulled.docs = pulled.docs.filter((doc) => doc && DB_COLS.has(String(doc.c || ''))); // server-only data (online orders, payout account, withdrawals, claims) never goes to devices
           if (!own) pulled.docs = pulled.docs.filter((doc) => doc && canSee(String(doc.c || ''), who.staff));
           for (const doc of pulled.docs) if (doc && doc.c !== 'shop' && doc.d) cleanDoc(doc.d); // numbers stay numbers on every screen
+          if (!own && !seesCost(who.staff)) for (const doc of pulled.docs) if (doc) stripCost(String(doc.c || ''), doc.d);
           for (const doc of pulled.docs) if (doc && doc.c === 'shop' && doc.id === 'main') { doc.d = stripShopDoc(doc.d); if (!own && doc.d && doc.d.set && doc.d.set.rc) doc.d.set.rc = 'hidden'; }
         }
         if (pulled && typeof pulled === 'object' && who.staff) { try { pulled.msgv = msgVer(msgsFor(await allMsgs(), T().shop, who.staff)); } catch (e) {} } // changes when there is something new for this person
@@ -968,6 +996,7 @@ async function api(req, res, url) {
             const lim = limitData(base, msg.d, cur, P);
             if (!lim) return send(res, 403, { error: 'You don’t have permission to add products.' });
             msg.d = lim;
+            if (!seesCost(who.staff)) await fillCost(col, msg.d, cur);
             if (base === 'sales' && !P.refund) await flagSales(col, msg.d, cur, who.staff);
             if (base === 'sales') flagRefunds(msg.d, cur, who.staff);
           }
@@ -1260,11 +1289,66 @@ async function adminPwOK(p) {
 // own, so strangers typing wrong passwords can close the login for other strangers but never for the real admin.
 const DEV_COOKIE = 'mt_admdev', DEV_DAYS = 180, devSign = (b) => crypto.createHmac('sha256', secret() + ':admdev').update(b).digest('base64url');
 function adminDev(req) {
-  const c = String(req.headers.cookie || '').split(';').map((x) => x.trim()).find((x) => x.startsWith(DEV_COOKIE + '=')), [id, exp, mac] = c ? c.slice(DEV_COOKIE.length + 1).split('.') : [];
+  const [id, exp, mac] = cookieOf(req, DEV_COOKIE);
   if (!id || !exp || !mac || !(+exp > Date.now())) return null;
   const want = devSign(id + '.' + exp); return mac.length === want.length && crypto.timingSafeEqual(Buffer.from(mac), Buffer.from(want)) ? id : null;
 }
-function adminDevSet(res, id) { const b = (id || crypto.randomBytes(12).toString('hex')) + '.' + (Date.now() + DEV_DAYS * 864e5); res.setHeader('Set-Cookie', DEV_COOKIE + '=' + b + '.' + devSign(b) + '; Path=/api/platform/admin; Max-Age=' + DEV_DAYS * 86400 + '; HttpOnly; Secure; SameSite=Strict'); }
+function adminDevSet(res, id) { const b = (id || crypto.randomBytes(12).toString('hex')) + '.' + (Date.now() + DEV_DAYS * 864e5); addCookie(res, DEV_COOKIE, b + '.' + devSign(b), DEV_DAYS); }
+// The admin login code: after the password, a 6-digit code goes to the admin's phone (or email). Asked on a browser that has not
+// passed one in the last 30 days. Set up on /admin ('admin_2fa' in mt_kv: { phone, email }). If the phone and email are both lost,
+// ADMIN_2FA_OFF=1 in the hosting settings switches it off.
+const A2_COOKIE = 'mt_adm2', A2_DAYS = 30;
+async function a2Cfg() { if (process.env.ADMIN_2FA_OFF === '1') return null; const v = await sbCall('mt_kv_get', { p_k: 'admin_2fa' }); const c = v ? (typeof v === 'string' ? JSON.parse(v) : v) : null; return c && (c.phone || c.email) ? c : null; }
+const a2Sign = (b, c) => crypto.createHmac('sha256', secret() + ':adm2:' + (adminPw.hash || process.env.PLATFORM_ADMIN_PASSWORD || '') + ':' + (c.phone || '') + ':' + (c.email || '')).update(b).digest('base64url'); // a new password, phone or email asks for a code again
+const cookieOf = (req, n) => { const c = String(req.headers.cookie || '').split(';').map((x) => x.trim()).find((x) => x.startsWith(n + '=')); return c ? c.slice(n.length + 1).split('.') : []; };
+function a2Known(req, c) { const [exp, mac] = cookieOf(req, A2_COOKIE); if (!exp || !mac || !(+exp > Date.now())) return false; const want = a2Sign(exp, c); return mac.length === want.length && crypto.timingSafeEqual(Buffer.from(mac), Buffer.from(want)); }
+const addCookie = (res, n, v, days) => res.setHeader('Set-Cookie', [].concat(res.getHeader('Set-Cookie') || [], n + '=' + v + '; Path=/api/platform/admin; Max-Age=' + days * 86400 + '; HttpOnly; Secure; SameSite=Strict'));
+const a2Pass = (res, c) => { const e = String(Date.now() + A2_DAYS * 864e5); addCookie(res, A2_COOKIE, e + '.' + a2Sign(e, c), A2_DAYS); };
+const a2Hash = (k, code) => sha('adm2:' + k + ':' + String(code || '').replace(/\D/g, '')), a2Mask = (c, via) => (via === 'sms' ? c.phone.slice(0, 3) + '•••' + c.phone.slice(-3) : maskEmail(c.email));
+// Sends a code (k: 'login' | 'setup' | 'off'). Falls back to the email when the text can't be sent.
+async function a2Send(k, c, want) {
+  let via = want === 'email' && c.email ? 'email' : c.phone ? 'sms' : 'email';
+  if (await take(lim('adm2min:' + k + via, 1, MIN, MIN))) return { to: a2Mask(c, via), via, email: via === 'sms' && !!c.email, again: true }; // asked less than a minute ago: the last code still works
+  const w = await take(lim('adm2send', 12)); if (w) return { wait: w };
+  const first = via;
+  try {
+    const code = String(crypto.randomInt(1000000)).padStart(6, '0');
+    await sbCall('mt_otp_set', { p_shop: RSHOP, p_k: 'adm2:' + k, p_h: a2Hash(k, code), p_minutes: 10 });
+    const mail = () => sendEmail({ to: [c.email], from: PLATFORM, subject: PLATFORM + ' - admin code: ' + code, text: 'Your ' + PLATFORM + ' admin code is:\n\n    ' + code + '\n\nIt expires in 10 minutes. Never share it. If you did not just log in or change the admin login, somebody knows your admin password: change it now.' });
+    if (via === 'sms') { try { await sharedSend(c.phone, PLATFORM + ' admin code: ' + code + '. It expires in 10 minutes. Not you? Change your admin password now.'); } catch (e) { console.error('admin code sms', e.message); if (!c.email) throw e; via = 'email'; } }
+    if (via === 'email') await mail();
+  } catch (e) { await right(['adm2min:' + k + first], []); throw e; } // not sent: may try again at once
+  return { to: a2Mask(c, via), via, email: via === 'sms' && !!c.email };
+}
+const a2Check = (k, code) => sbCall('mt_otp_check', { p_shop: RSHOP, p_k: 'adm2:' + k, p_h: a2Hash(k, code), p_use: true });
+const a2Bad = (r) => (r === 'expired' ? 'That code has expired. Ask for a new code.' : r === 'locked' ? 'Too many wrong codes. Ask for a new code.' : 'That code is not right.');
+async function twoStep(req, res) {
+  try {
+    const cur = await a2Cfg(), state = () => ({ on: !!cur, phone: cur && cur.phone ? a2Mask(cur, 'sms') : '', email: cur && cur.email ? a2Mask(cur, 'email') : '' });
+    if (req.method === 'GET') return send(res, 200, Object.assign(state(), { sms: await smsUp() }));
+    let m; try { m = JSON.parse(await readBody(req)) || {}; } catch (e) { return send(res, 400, { error: 'Not valid data.' }); }
+    const k = 'adm2pw:' + clientIp(req), w = await take(lim(k, 12)); if (w) return send(res, 429, { error: 'Too many tries. Wait ' + waitText(w) + '.' });
+    if (!(await adminPwOK(String(m.password || '').slice(0, 200)))) return send(res, 400, { error: 'That is not your admin password.' });
+    const sent = (r) => (r.wait ? send(res, 429, { error: 'Too many codes. Wait ' + waitText(r.wait) + '.' }) : send(res, 200, Object.assign({ need: 'code' }, r)));
+    if (m.off) {
+      if (!cur) return send(res, 200, { on: false });
+      if (!m.code) return sent(await a2Send('off', cur, m.via));
+      const r = await a2Check('off', m.code); if (r !== 'ok') return send(res, 400, { error: a2Bad(r) });
+      await sbCall('mt_kv_set', { p_k: 'admin_2fa', p_v: '' }); console.log('admin login code switched off'); return send(res, 200, { on: false });
+    }
+    if (cur) return send(res, 400, { error: 'The login code is already on. Switch it off first to change the phone or email.' });
+    const c = { phone: m.phone ? gPhone(m.phone) : '', email: emNorm(m.email).slice(0, 120) };
+    if (m.phone && !c.phone) return send(res, 400, { error: 'Type a valid Ghana phone number, e.g. 0241234567.' });
+    if (c.email && !emailOK(c.email)) return send(res, 400, { error: 'That email address doesn’t look right.' });
+    if (!c.phone && !c.email) return send(res, 400, { error: 'Type your phone number.' });
+    const sk = 'setup:' + sha(c.phone + '|' + c.email).slice(0, 16); // the code only works for the phone and email it was asked for
+    if (!m.code) { if (c.phone && !(await smsUp())) return send(res, 400, { error: 'Texts can’t be sent right now (check the SMS credit). Try again later, or use only an email.' }); const r = await a2Send(sk, { phone: c.phone, email: c.phone ? '' : c.email }); return sent(r); }
+    const r = await a2Check(sk, m.code); if (r !== 'ok') return send(res, 400, { error: a2Bad(r) });
+    await sbCall('mt_kv_set', { p_k: 'admin_2fa', p_v: JSON.stringify(Object.assign(c, { at: Date.now() })) }); a2Pass(res, c); console.log('admin login code switched on');
+    if (c.phone && c.email) sendEmail({ to: [c.email], from: PLATFORM, subject: PLATFORM + ' - admin login code is on', text: 'This email is now the backup for the ' + PLATFORM + ' admin login code. If you can’t get the text, the code can be sent here.' }).catch((e) => console.error('2fa mail', e.message));
+    return send(res, 200, { on: true, phone: c.phone ? a2Mask(c, 'sms') : '', email: c.email ? a2Mask(c, 'email') : '' });
+  } catch (e) { console.error('login code', e.message); return send(res, 502, { error: 'The code could not be sent right now. Try again in a moment.' }); }
+}
 const adminToken = () => { const b = b64u(JSON.stringify({ exp: Date.now() + 12 * 3600e3 })); return b + '.' + adminSign(b); };
 async function platformApi(req, res, url) {
   const q = new URL(req.url, 'http://x').searchParams;
@@ -1288,6 +1372,14 @@ async function platformApi(req, res, url) {
     let hk; try { hk = await adminHash(true); } catch (e) { return send(res, 503, { error: 'Could not check the password right now. Try again in a moment.' }); }
     if (!hk && !process.env.PLATFORM_ADMIN_PASSWORD) return send(res, 503, { error: 'Set PLATFORM_ADMIN_PASSWORD on the server first.' });
     if (!(await adminPwOK(String(m.password || '').slice(0, 200)))) return send(res, 401, { error: 'Wrong admin password.' });
+    let c2; try { c2 = await a2Cfg(); } catch (e) { return send(res, 503, { error: 'Could not check the login code right now. Try again in a moment.' }); } // can't tell: refuse
+    if (c2 && !a2Known(req, c2)) {
+      try {
+        if (!m.code) { const r = await a2Send('login', c2, m.via); if (r.wait) return send(res, 429, { error: 'Too many codes. Wait ' + waitText(r.wait) + '.' }); await right([k], dev ? [] : ['adm:all']); return send(res, 200, Object.assign({ need: 'code' }, r)); }
+        const r = await a2Check('login', m.code); if (r !== 'ok') return send(res, 401, { error: a2Bad(r), code: true });
+      } catch (e) { console.error('admin code', e.message); return send(res, 502, { error: 'The code could not be sent right now. Try again in a moment.' }); }
+      a2Pass(res, c2);
+    }
     await right([k], dev ? [] : ['adm:all']); adminDevSet(res, dev); return send(res, 200, { ok: true, token: adminToken() });
   }
   // The nightly backup to the owner's Google Drive (drive.js). Opened only with the secret code from the admin page.
@@ -1331,6 +1423,7 @@ async function platformApi(req, res, url) {
         return send(res, 200, { open, list: L.map((m) => Object.assign({}, m, views(m), { shops: undefined, to: m.shops ? m.shops.map((x) => nm.get(x)).filter(Boolean) : null, seen: n[m.id] || { shops: 0, people: 0 } })) });
       } catch (e) { console.error('messages', e.message); return send(res, 502, { error: 'Could not do that right now. Try again.' }); }
     }
+    if (url === '/api/platform/admin/twostep') return twoStep(req, res);
     if (url === '/api/platform/admin/drive') {
       try {
         if (req.method === 'GET') return send(res, 200, await drive.status());
