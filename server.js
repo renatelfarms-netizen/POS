@@ -649,12 +649,12 @@ async function mailCfg() {
 }
 const emailOK = (e) => { const s = String(e || ''); return s.length <= 254 && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(s); }; // length first: the pattern is slow on long input
 const maskEmail = (e) => { const [u, d] = String(e).split('@'); return (u || '').slice(0, 2) + '•••@' + (d || ''); };
-async function sendEmail({ to, subject, text, html, attachments }) {
+async function sendEmail({ to, subject, text, html, attachments, from }) {
   const cfg = await mailCfg();
   if (!cfg) throw new Error('The shop email is not set up.');
   let shopName = PLATFORM; try { const sh = await shopMain(false); if (sh && sh.set && sh.set.name) shopName = sh.set.name; } catch (e) {}
   const one = (v, n) => String(v || '').replace(/[\r\n\t]+/g, ' ').slice(0, n); // no line breaks in headers
-  const body = { to, subject: one(subject, 200), displayName: one(shopName, 80) };
+  const body = { to, subject: one(subject, 200), displayName: one(from || shopName, 80) };
   if (text) body.text = text; if (html) body.html = html;
   if (attachments && attachments.length) body.attachments = attachments.map((a) => ({ filename: String(a.filename || 'file').slice(0, 120), content: a.content, contentType: a.contentType || a.mimeType || 'application/octet-stream' }));
   const r = await fetch((process.env.MAIL_API_BASE || 'https://api.mail.hostinger.com') + '/api/v1/mailboxes/' + encodeURIComponent(cfg.box) + '/send', {
@@ -664,6 +664,40 @@ async function sendEmail({ to, subject, text, html, attachments }) {
   if (!r.ok) { console.error('mail send ' + r.status + ': ' + t.slice(0, 300)); throw new Error('The email could not be sent (' + r.status + ').'); }
   console.log('email sent: "' + body.subject.replace(/\d{6}/g, '••••••') + '" to ' + to.map(maskEmail).join(', '));
   return true;
+}
+// Emails a shop writes itself (reports, test emails) go out from the platform's mailbox, so they can't be used to trick people:
+// plain text only (no hidden links), no web links, PDF files only, a line saying who sent it, and never under an official-looking name.
+const mailText = (v) => String(v || '').replace(/(?:https?:\/\/|www\.)\S+/gi, '[link removed]');
+const mailFrom = (name) => { const n = String(name || '').trim(); return !n || nmz(n).split(' ').some((w) => OFFICIAL.has(w)) || /tessa|paystack|momo/.test(nmz(n).replace(/ /g, '')) ? 'A shop using ' + PLATFORM : n; };
+const pdfOnly = (a) => a && typeof a === 'object' && /\.pdf$/i.test(String(a.filename || '')) && /^JVBERi[A-Za-z0-9+/=\s]*$/.test(String(a.content || ''));
+// Shops opened from this day must confirm the sender's own email with a code before they can send. Confirmed addresses are kept
+// in a server-only document ('platMail'), which devices can neither read nor write.
+const MAIL_CONFIRM_FROM = Date.parse(process.env.MAIL_CONFIRM_FROM || '2026-12-28T00:00:00Z');
+const mailKey = (s) => 'mailc:' + s.id + ':' + sha(emNorm(s.email)).slice(0, 16);
+async function mailConfirmed(s) {
+  if (!(Date.parse((T().shop || {}).created_at || 0) >= MAIL_CONFIRM_FROM)) return true;
+  const d = await sbCall('shop_db_get', { p_col: 'platMail', p_id: 'main' });
+  return !!emNorm(s.email) && !!d && Array.isArray(d.ok) && d.ok.includes(emNorm(s.email));
+}
+async function mailConfirm(req, res, s) {
+  let m; try { m = JSON.parse(await readBody(req)) || {}; } catch (e) { return send(res, 400, { error: 'Not valid data.' }); }
+  const e = emNorm(s.email); if (!emailOK(e)) return send(res, 400, { error: 'Add your own email in My details first.' });
+  try {
+    if (!m.code) {
+      const w = await take(lim('mc:' + SID() + ':' + s.id, 6), lim('mcd:' + SID(), 12, 864e5, 6 * 60 * MIN)); if (w) return send(res, 429, { error: 'Too many codes. Wait ' + waitText(w) + ', then try again.' });
+      let code; try { code = await store().otpIssue(mailKey(s)); } catch (x) { if (x.code === 429) return send(res, 200, { ok: true, to: maskEmail(e), again: true }); throw x; } // the last code still works
+      await sendEmail({ to: [e], from: PLATFORM, subject: PLATFORM + ' - confirm your email: ' + code, text: 'Hello,\n\nYour code to confirm this email address is:\n\n    ' + code + '\n\nIt expires in 10 minutes. If you did not ask for this, ignore this email.\n\n-- \n' + PLATFORM });
+      return send(res, 200, { ok: true, to: maskEmail(e) });
+    }
+    const r = await store().otpCheck(mailKey(s), m.code);
+    if (r === 'expired') return send(res, 400, { error: 'That code has expired. Send again to get a new code.' });
+    if (r === 'locked') return send(res, 429, { error: 'Too many wrong codes. Send again to get a new code.' });
+    if (r !== 'ok') return send(res, 401, { error: 'That code is not right.', retry: r > 0 });
+    const d = (await sbCall('shop_db_get', { p_col: 'platMail', p_id: 'main' })) || {};
+    await sbCall('shop_db_put', { p_col: 'platMail', p_id: 'main', p_data: { ok: [...new Set((Array.isArray(d.ok) ? d.ok : []).concat(e))].slice(-50) } });
+    serverLog('Email confirmed', maskEmail(e) + ' · for sending reports', s);
+    return send(res, 200, { ok: true, confirmed: true });
+  } catch (x) { console.error('mail confirm', x.message); return send(res, 502, { error: 'Could not do that right now. Try again in a moment.' }); }
 }
 const mailCount = new Map(); // staff id -> {n, since}
 function mailAllowed(key) { const m = mailCount.get(key) || { n: 0, since: Date.now() }; if (Date.now() - m.since > 3600e3) { m.n = 0; m.since = Date.now(); } m.n++; mailCount.set(key, m); return m.n <= 40; }
@@ -851,16 +885,24 @@ async function api(req, res, url) {
     return send(res, 200, { ok: true, hosting: true, supabase: sbOn(), shared: sbOn() });
   }
 
-  if (req.method === 'POST' && url === '/api/mail/send') {
+  if (req.method === 'POST' && (url === '/api/mail/send' || url === '/api/mail/confirm')) { // only people with the Reports screen: owners, managers, accountants
+    if (!who.staff || !(who.staff.role === 'owner' || hasTab(powers(who.staff), ['rep']))) return send(res, 403, { error: 'Only the owner, a manager or the accountant can send emails.' });
+    if (url === '/api/mail/confirm') return mailConfirm(req, res, who.staff);
+    try { if (!(await mailConfirmed(who.staff))) return send(res, 403, { error: 'Confirm your own email address first.', confirm: true }); } catch (e) { return send(res, 502, { error: DBDOWN }); }
     let msg; try { msg = JSON.parse(await readBody(req, MAX_BODY)); } catch (e) { return send(res, e.code === 413 ? 413 : 400, { error: e.code === 413 ? 'The attachment is too big to email.' : 'Not valid data.' }); }
-    const to = (Array.isArray(msg.to) ? msg.to : [msg.to]).map((x) => String(x || '').trim()).filter(Boolean);
+    if (!msg || typeof msg !== 'object') return send(res, 400, { error: 'Not valid data.' });
+    const to = [...new Set((Array.isArray(msg.to) ? msg.to : [msg.to]).map((x) => String(x || '').trim()).filter(Boolean))];
     if (!to.length || to.length > 10 || !to.every(emailOK)) return send(res, 400, { error: 'Check the email address.' });
     if (!mailAllowed(SID() + ':' + (who.staff ? 's' + who.staff.id : 'code'))) return send(res, 429, { error: 'Too many emails this hour. Try again later.' });
     { const rec = T().shop || {}, fresh = !rec.paid_until && Date.now() - Date.parse(rec.created_at || 0) < 7 * 864e5; // new free shops can't be used to send spam from the platform
-      if (!hourly('maild:' + SID(), fresh ? 20 : 150, 864e5)) return send(res, 429, { error: 'This shop has sent the most emails allowed today. Try again tomorrow.' });
+      if (!to.every(() => hourly('maild:' + SID(), fresh ? 20 : 150, 864e5))) // counted per person written to, not per email
+        return send(res, 429, { error: 'This shop has sent the most emails allowed today. Try again tomorrow.' });
       if (!hourly('mail:all', 1000)) return send(res, 429, { error: 'Too many emails are being sent right now. Try again in a while.' }); }
     const atts = (Array.isArray(msg.attachments) ? msg.attachments : []).slice(0, 5);
-    try { await sendEmail({ to, subject: msg.subject, text: String(msg.body || msg.text || '').slice(0, 50000), html: msg.html ? String(msg.html).slice(0, 500000) : undefined, attachments: atts }); return send(res, 200, { ok: true }); }
+    if (!atts.every(pdfOnly)) return send(res, 400, { error: 'Only PDF files can be attached.' });
+    const sender = mailFrom(((await shopMain(false).catch(() => null)) || {}).set?.name || (T().shop || {}).name);
+    try { await sendEmail({ to, from: sender, subject: mailText(msg.subject), attachments: atts.map((a) => ({ filename: a.filename, content: a.content, contentType: 'application/pdf' })),
+      text: mailText(msg.body || msg.text).slice(0, 50000) + '\n\nSent by ' + (sender.startsWith('A shop using') ? 'a shop' : sender + ', a shop') + ' that uses ' + PLATFORM + '. ' + PLATFORM + ' never asks for your password, a code or money by email.' }); return send(res, 200, { ok: true }); }
     catch (e) { return send(res, 502, { error: e.message }); }
   }
   if (req.method === 'GET' && url === '/api/mail/status') {
@@ -1214,6 +1256,15 @@ async function adminPwOK(p) {
   if (h) return pwOK(p, h);
   const want = process.env.PLATFORM_ADMIN_PASSWORD; return !!want && eq(sha(String(p)), sha(want));
 }
+// A browser that has logged in as admin before keeps a signed mark (a cookie scripts can't read). Its tries are counted on their
+// own, so strangers typing wrong passwords can close the login for other strangers but never for the real admin.
+const DEV_COOKIE = 'mt_admdev', DEV_DAYS = 180, devSign = (b) => crypto.createHmac('sha256', secret() + ':admdev').update(b).digest('base64url');
+function adminDev(req) {
+  const c = String(req.headers.cookie || '').split(';').map((x) => x.trim()).find((x) => x.startsWith(DEV_COOKIE + '=')), [id, exp, mac] = c ? c.slice(DEV_COOKIE.length + 1).split('.') : [];
+  if (!id || !exp || !mac || !(+exp > Date.now())) return null;
+  const want = devSign(id + '.' + exp); return mac.length === want.length && crypto.timingSafeEqual(Buffer.from(mac), Buffer.from(want)) ? id : null;
+}
+function adminDevSet(res, id) { const b = (id || crypto.randomBytes(12).toString('hex')) + '.' + (Date.now() + DEV_DAYS * 864e5); res.setHeader('Set-Cookie', DEV_COOKIE + '=' + b + '.' + devSign(b) + '; Path=/api/platform/admin; Max-Age=' + DEV_DAYS * 86400 + '; HttpOnly; Secure; SameSite=Strict'); }
 const adminToken = () => { const b = b64u(JSON.stringify({ exp: Date.now() + 12 * 3600e3 })); return b + '.' + adminSign(b); };
 async function platformApi(req, res, url) {
   const q = new URL(req.url, 'http://x').searchParams;
@@ -1232,12 +1283,12 @@ async function platformApi(req, res, url) {
   if (req.method === 'POST' && url === '/api/platform/reset/code') return emailResetCode(req, res);
   if (req.method === 'POST' && url === '/api/platform/reset') return emailReset(req, res);
   if (req.method === 'POST' && url === '/api/platform/admin/login') {
-    const k = 'adm:' + clientIp(req); let w; try { w = await take(lim(k, 6), lim('adm:all', 30, 15 * MIN, 5 * MIN)); } catch (e) { return send(res, 503, { error: 'Could not check the password right now. Try again in a moment.' }); } if (w) return send(res, 429, { error: 'Too many wrong tries. Wait ' + w + ' minutes.' });
+    const dev = adminDev(req), k = dev ? 'admdev:' + dev : 'adm:' + clientIp(req); let w; try { w = await (dev ? take(lim(k, 8)) : take(lim(k, 6), lim('adm:all', 30, 15 * MIN, 5 * MIN))); } catch (e) { return send(res, 503, { error: 'Could not check the password right now. Try again in a moment.' }); } if (w) return send(res, 429, { error: 'Too many wrong tries. Wait ' + w + ' minutes.' });
     let m; try { m = JSON.parse(await readBody(req)); } catch (e) { return send(res, 400, { error: 'Not valid data.' }); }
     let hk; try { hk = await adminHash(true); } catch (e) { return send(res, 503, { error: 'Could not check the password right now. Try again in a moment.' }); }
     if (!hk && !process.env.PLATFORM_ADMIN_PASSWORD) return send(res, 503, { error: 'Set PLATFORM_ADMIN_PASSWORD on the server first.' });
     if (!(await adminPwOK(String(m.password || '').slice(0, 200)))) return send(res, 401, { error: 'Wrong admin password.' });
-    await right([k], ['adm:all']); return send(res, 200, { ok: true, token: adminToken() });
+    await right([k], dev ? [] : ['adm:all']); adminDevSet(res, dev); return send(res, 200, { ok: true, token: adminToken() });
   }
   // The nightly backup to the owner's Google Drive (drive.js). Opened only with the secret code from the admin page.
   if (req.method === 'GET' && url === '/api/platform/drive-backup') {
