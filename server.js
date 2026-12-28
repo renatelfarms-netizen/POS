@@ -41,6 +41,7 @@ const HEADERS = {
     "base-uri 'self'; object-src 'none'; frame-ancestors 'self'; form-action 'self' https://checkout.paystack.com",
   'Permissions-Policy': 'camera=(self), microphone=(), geolocation=(self), payment=()',
   'Referrer-Policy': 'strict-origin-when-cross-origin',
+  'Cross-Origin-Opener-Policy': 'same-origin',
   'Strict-Transport-Security': 'max-age=31536000'
 };
 
@@ -1305,20 +1306,27 @@ function a2Known(req, c) { const [exp, mac] = cookieOf(req, A2_COOKIE); if (!exp
 const addCookie = (res, n, v, days) => res.setHeader('Set-Cookie', [].concat(res.getHeader('Set-Cookie') || [], n + '=' + v + '; Path=/api/platform/admin; Max-Age=' + days * 86400 + '; HttpOnly; Secure; SameSite=Strict'));
 const a2Pass = (res, c) => { const e = String(Date.now() + A2_DAYS * 864e5); addCookie(res, A2_COOKIE, e + '.' + a2Sign(e, c), A2_DAYS); };
 const a2Hash = (k, code) => sha('adm2:' + k + ':' + String(code || '').replace(/\D/g, '')), a2Mask = (c, via) => (via === 'sms' ? c.phone.slice(0, 3) + '•••' + c.phone.slice(-3) : maskEmail(c.email));
+// Writes in the log whether the SMS company took the text and, a little later, whether it was delivered (never the number or the code).
+function smsTrack(j) {
+  const d = (j && j.data) || {}, uid = String(d.uid || ''), st = (x) => String((x && x.status) || 'no status').replace(/\d{4,}/g, '#').slice(0, 60);
+  console.log('admin code sms: accepted · ' + st(d));
+  if (/^[A-Za-z0-9_-]{4,60}$/.test(uid)) setTimeout(async () => { try { const c = await sharedCfg(false), r = await smsApi('/sms/' + uid, c && c.token); console.log('admin code sms: after 40 seconds · ' + st(r && r.data)); } catch (e) { console.log('admin code sms: status not available'); } }, 40000).unref();
+}
 // Sends a code (k: 'login' | 'setup' | 'off'). Falls back to the email when the text can't be sent.
 async function a2Send(k, c, want) {
-  let via = want === 'email' && c.email ? 'email' : c.phone ? 'sms' : 'email';
-  if (await take(lim('adm2min:' + k + via, 1, MIN, MIN))) return { to: a2Mask(c, via), via, email: via === 'sms' && !!c.email, again: true }; // asked less than a minute ago: the last code still works
+  want = want || c.via; let via = want === 'email' && c.email ? 'email' : c.phone ? 'sms' : 'email';
+  const other = () => (via === 'sms' ? (c.email ? 'email' : '') : c.phone ? 'sms' : ''); // the other way to get the code
+  if (await take(lim('adm2min:' + k + via, 1, MIN, MIN))) return { to: a2Mask(c, via), via, other: other(), again: true }; // asked less than a minute ago: the last code still works
   const w = await take(lim('adm2send', 12)); if (w) return { wait: w };
   const first = via;
   try {
     const code = String(crypto.randomInt(1000000)).padStart(6, '0');
     await sbCall('mt_otp_set', { p_shop: RSHOP, p_k: 'adm2:' + k, p_h: a2Hash(k, code), p_minutes: 10 });
     const mail = () => sendEmail({ to: [c.email], from: PLATFORM, subject: PLATFORM + ' - admin code: ' + code, text: 'Your ' + PLATFORM + ' admin code is:\n\n    ' + code + '\n\nIt expires in 10 minutes. Never share it. If you did not just log in or change the admin login, somebody knows your admin password: change it now.' });
-    if (via === 'sms') { try { await sharedSend(c.phone, PLATFORM + ' admin code: ' + code + '. It expires in 10 minutes. Not you? Change your admin password now.'); } catch (e) { console.error('admin code sms', e.message); if (!c.email) throw e; via = 'email'; } }
+    if (via === 'sms') { try { smsTrack(await sharedSend(c.phone, PLATFORM + ' admin code: ' + code + '. It expires in 10 minutes. Not you? Change your admin password now.')); } catch (e) { console.error('admin code sms', e.message); if (!c.email) throw e; via = 'email'; } }
     if (via === 'email') await mail();
   } catch (e) { await right(['adm2min:' + k + first], []); throw e; } // not sent: may try again at once
-  return { to: a2Mask(c, via), via, email: via === 'sms' && !!c.email };
+  return { to: a2Mask(c, via), via, other: other() };
 }
 const a2Check = (k, code) => sbCall('mt_otp_check', { p_shop: RSHOP, p_k: 'adm2:' + k, p_h: a2Hash(k, code), p_use: true });
 const a2Bad = (r) => (r === 'expired' ? 'That code has expired. Ask for a new code.' : r === 'locked' ? 'Too many wrong codes. Ask for a new code.' : 'That code is not right.');
@@ -1342,9 +1350,9 @@ async function twoStep(req, res) {
     if (c.email && !emailOK(c.email)) return send(res, 400, { error: 'That email address doesn’t look right.' });
     if (!c.phone && !c.email) return send(res, 400, { error: 'Type your phone number.' });
     const sk = 'setup:' + sha(c.phone + '|' + c.email).slice(0, 16); // the code only works for the phone and email it was asked for
-    if (!m.code) { if (c.phone && !(await smsUp())) return send(res, 400, { error: 'Texts can’t be sent right now (check the SMS credit). Try again later, or use only an email.' }); const r = await a2Send(sk, { phone: c.phone, email: c.phone ? '' : c.email }); return sent(r); }
+    if (!m.code) { let via = m.via === 'email' ? 'email' : ''; if (c.phone && via !== 'email' && !(await smsUp())) { if (!c.email) return send(res, 400, { error: 'Texts can’t be sent right now (check the SMS credit). Add your email and try again.' }); via = 'email'; } return sent(await a2Send(sk, c, via)); }
     const r = await a2Check(sk, m.code); if (r !== 'ok') return send(res, 400, { error: a2Bad(r) });
-    await sbCall('mt_kv_set', { p_k: 'admin_2fa', p_v: JSON.stringify(Object.assign(c, { at: Date.now() })) }); a2Pass(res, c); console.log('admin login code switched on');
+    await sbCall('mt_kv_set', { p_k: 'admin_2fa', p_v: JSON.stringify(Object.assign(c, { at: Date.now(), via: m.via === 'email' && c.email ? 'email' : c.phone ? 'sms' : 'email' })) }); a2Pass(res, c); console.log('admin login code switched on');
     if (c.phone && c.email) sendEmail({ to: [c.email], from: PLATFORM, subject: PLATFORM + ' - admin login code is on', text: 'This email is now the backup for the ' + PLATFORM + ' admin login code. If you can’t get the text, the code can be sent here.' }).catch((e) => console.error('2fa mail', e.message));
     return send(res, 200, { on: true, phone: c.phone ? a2Mask(c, 'sms') : '', email: c.email ? a2Mask(c, 'email') : '' });
   } catch (e) { console.error('login code', e.message); return send(res, 502, { error: 'The code could not be sent right now. Try again in a moment.' }); }
